@@ -3,9 +3,8 @@
 # Allow project edits by default within the workspace-safe sandbox.
 default_permissions = "workspace-safe"
 
-# Keep rule prompts interactive and reject requests for broader sandbox access.
-approval_policy = { granular = { sandbox_approval = false, request_permissions = false, rules = true, mcp_elicitations = false, skill_approval = false } }
-approvals_reviewer = "user"
+# Refuse approval requests. Audit execution rules separately.
+approval_policy = "never"
 allow_login_shell = false
 
 # Cached web search is useful for docs while keeping shell/network access separate.
@@ -41,6 +40,10 @@ glob_scan_max_depth = 12
 
 [permissions.workspace-safe.filesystem.":workspace_roots"]
 "." = "write"
+# Project policy files may be inspected, but shell commands should not edit them.
+".codex" = "read"
+".agents" = "read"
+".claude" = "read"
 
 # Secrets should not be readable even inside a writable workspace.
 ".env" = "deny"
@@ -73,22 +76,5 @@ glob_scan_max_depth = 12
 [permissions.workspace-safe.network]
 enabled = false
 
-[projects."/home/tahitala/Projects/Personal/dotmaster"]
-trust_level = "trusted"
-
-[projects."/home/tahitala/Projects/Personal/provision-me"]
-trust_level = "trusted"
-
-[projects."/home/tahitala/Projects/Personal/neovim"]
-trust_level = "trusted"
-
-[tui]
-screen_reader_detection_done = true
-
-[tui.model_availability_nux]
-"gpt-5.5" = 4
-gpt-6-astra = 1
-"gpt-6.1-sol" = 4
-
 [features]
-memories = true
+memories = false

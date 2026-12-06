@@ -1,5 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage_error() {
+    printf '%s\n' 'claude shim: use claude, claude -- <prompt>, claude --help, or claude --version' >&2
+    exit 126
+}
+
+strict_settings='{"autoMemoryEnabled":false,"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false}}'
+case "$#" in
+    0) set -- --settings "$strict_settings" ;;
+    1) [[ "$1" == --help || "$1" == --version ]] || usage_error ;;
+    2)
+        [[ "$1" == -- ]] || usage_error
+        set -- --settings "$strict_settings" -- "$2"
+        ;;
+    *) usage_error ;;
+esac
+
 shim_path="$(realpath -- "${BASH_SOURCE[0]}")"
 source "${shim_path%/*}/ai-launcher.bash" claude "$@"

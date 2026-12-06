@@ -1,28 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-original_argument_count="$#"
+usage_error() {
+    printf '%s\n' 'codex shim: use codex [<prompt>], codex -- <prompt>, codex resume, codex review --uncommitted, codex mcp list, codex --help, or codex --version' >&2
+    exit 126
+}
+
 case "$#" in
     0) ;;
     1)
         case "$1" in
-            --help|--version) ;;
-            -*) set -- ;;
+            --help|--version|resume) ;;
+            -*) usage_error ;;
             *) set -- -- "$1" ;;
         esac
         ;;
     2)
-        if [[ "$1" != -- ]]; then
-            set --
-        fi
+        case "$1" in
+            --) ;;
+            review) [[ "$2" == --uncommitted ]] || usage_error ;;
+            mcp) [[ "$2" == list ]] || usage_error ;;
+            *) usage_error ;;
+        esac
         ;;
-    *) set -- ;;
+    *) usage_error ;;
 esac
-
-if (($# == 0)) && [[ "$original_argument_count" != 0 ]]; then
-    printf '%s\n' 'codex shim: use codex, codex -- <prompt>, codex --help, or codex --version' >&2
-    exit 126
-fi
 
 shim_path="$(realpath -- "${BASH_SOURCE[0]}")"
 source "${shim_path%/*}/ai-launcher.bash" codex "$@"
