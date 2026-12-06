@@ -99,3 +99,23 @@ dotmaster/home/.local/shims -> ~/.local/shims
 ```
 
 The `home` package is used for files that do not belong under `~/.config`.
+
+### Claude Code smoke test
+
+On the next Claude Code launch from a personal project, confirm that the shim
+starts Claude, the sandbox initializes, and Claude can run `pwd`. Use a harmless
+file outside the project to check that reads outside the working directories are
+blocked. Live verification is pending.
+
+### Codex sandbox smoke test
+
+Run `python3 scripts/check-codex-sandbox.py` from a regular Fedora terminal.
+It uses the repo config in a temporary Codex home and calls the sandbox CLI
+without a model request. It checks project and sibling access and reports the
+result beyond the secret-glob depth cap. Linux snapshots matching paths at
+command startup. Keep real credentials and signing keys outside the workspace.
+
+The CLI shim accepts an interactive launch and optional prompt. It rejects
+configuration and workspace overrides. The desktop app and direct CLI
+invocations have their own launch paths. The smoke test does not exercise
+agent-tool approval prompts or the shell-tool environment filter.
