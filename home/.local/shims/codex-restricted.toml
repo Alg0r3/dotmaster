@@ -1,0 +1,105 @@
+# Inspection and legacy unattended sessions.
+
+# Allow project edits by default within the workspace-safe sandbox.
+default_permissions = "workspace-safe"
+
+# Restricted fallback for inspection and legacy unattended sessions.
+approval_policy = "never"
+approvals_reviewer = "user"
+allow_login_shell = false
+project_root_markers = [".git"]
+cli_auth_credentials_store = "file"
+check_for_update_on_startup = false
+
+web_search = "disabled"
+
+# Do not leak random environment variables such as API keys into spawned commands.
+# Add more variables only when a tool genuinely needs them.
+[shell_environment_policy]
+ignore_default_excludes = false
+
+[shell_environment_policy.filters]
+HOME = "include"
+PATH = "include"
+USER = "include"
+SHELL = "include"
+TERM = "include"
+LANG = "include"
+LC_ALL = "include"
+XDG_CONFIG_HOME = "include"
+XDG_DATA_HOME = "include"
+XDG_CACHE_HOME = "include"
+GITHUB_MCP_TOKEN = "exclude"
+
+[permissions.workspace-safe]
+description = "Workspace edit mode with secret-deny rules and no command network."
+extends = ":workspace"
+
+[permissions.workspace-safe.filesystem]
+glob_scan_max_depth = 12
+":root" = "deny"
+":minimal" = "read"
+"~/Projects/Personal/dotmaster" = "deny"
+"~/.local/state/dotmaster/codex" = "deny"
+# The root deny already hides private Codex state. Masking ~/.codex itself
+# also hides its read-only runtime mounts on Linux (openai/codex#54565).
+"~/.codex/packages/standalone" = "read"
+"~/.codex/packages/app-server-daemon/releases" = "read"
+"/run/docker.sock" = "deny"
+
+[permissions.workspace-safe.filesystem.":workspace_roots"]
+"." = "write"
+# Project policy files may be inspected, but shell commands should not edit them.
+".codex" = "read"
+".agents" = "read"
+".claude" = "read"
+
+# Secrets should not be readable even inside a writable workspace.
+".env" = "deny"
+".env.*" = "deny"
+".npmrc" = "deny"
+".netrc" = "deny"
+"auth.json" = "deny"
+"credentials.json" = "deny"
+"*.pem" = "deny"
+"*.key" = "deny"
+"id_rsa" = "deny"
+"id_ed25519" = "deny"
+"**/.env" = "deny"
+"**/.env.*" = "deny"
+"**/.npmrc" = "deny"
+"**/.netrc" = "deny"
+"**/auth.json" = "deny"
+"**/credentials.json" = "deny"
+"**/*.pem" = "deny"
+"**/*.key" = "deny"
+"**/id_rsa" = "deny"
+"**/id_ed25519" = "deny"
+"**/secrets/**" = "deny"
+"**/.ssh/**" = "deny"
+"**/.aws/**" = "deny"
+"**/.gcloud/**" = "deny"
+"**/.docker/config.json" = "deny"
+"**/.config/gh/hosts.yml" = "deny"
+
+[permissions.workspace-safe.network]
+enabled = false
+
+[features]
+memories = false
+hooks = false
+apps = false
+browser_use = false
+computer_use = false
+remote_plugin = false
+skill_mcp_dependency_install = false
+network_proxy = false
+config_tools = false
+request_permissions_tool = false
+exec_permission_approvals = false
+
+[permissions.workspace-read-only]
+extends = "workspace-safe"
+
+[permissions.workspace-read-only.filesystem.":workspace_roots"]
+"." = "read"

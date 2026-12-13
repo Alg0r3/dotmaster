@@ -1,81 +1,105 @@
 # Agent launchers
 
-The shims require a physical working directory beneath `~/Projects/Personal`
-or `~/Projects/Work` and run the corresponding executable in `~/.local/bin`.
-Codex also checks the checkout root and rejects the live Dotmaster checkout,
-including its canonical target when accessed through a symlink.
-
-| Invocation | Workflow |
+| Invocation | Behaviour |
 | --- | --- |
-| `codex` | Guarded workspace editing with no escalation |
-| `codex dev` | Supervised development and GitHub MCP when a token is available |
-| `codex dev --unattended` | The same development sandbox with escalation immediately denied |
-| `codex resume`, `codex dev resume`, `codex dev --unattended resume` | Current-directory history in the selected home, with the selected policy applied at launch |
-| `codex review --uncommitted`, `codex mcp list` | Guarded diagnostics and review |
-| `codex policy-check`, `codex dev policy-check`, `codex dev --unattended policy-check` | Check the effective configuration without a model turn |
-| `codex setup`, `codex dev setup` | Refresh reviewed configuration and instructions in the selected home |
-| `codex --help`, `codex --version` | CLI diagnostics |
-| `claude`, `claude -- "prompt"`, `claude --help`, `claude --version` | Claude Code with the existing launcher settings |
+| `codex` | Native CLI with its normal home, environment, options and working directory |
+| `codex inspect` | Explore a checkout with read-only project access and no escalation |
+| `codex dev` | Supervised workspace editing with human approval for escalation and optional GitHub MCP |
+| `codex auto` | Autonomous work inside a [dedicated KVM guest](codex-vm.md) |
+| `codex dev --unattended` | Legacy restricted host editing without Docker or escalation |
+| `codex inspect review --uncommitted` | Review staged, unstaged and untracked changes in the restricted profile |
 
-Supply prompts as one quoted argument. Use `-- "prompt"` for a prompt beginning
-with a flag or a reserved word such as `dev`. Review includes staged, unstaged
-and untracked files. Use it in a checkout whose pending contents are suitable
-for review.
+Only the leading words `inspect`, `dev` and `auto` select a managed mode.
+Use `codex -- "dev"` for a literal prompt. Plain `codex` executes
+`~/.local/bin/codex` directly, even outside project directories. It inherits
+the caller's environment, including exported credentials and `CODEX_HOME`.
+The tracked native configuration defaults to workspace writes and on-request
+approvals. Native settings, trust decisions and saved rules apply independently.
+**Use `codex inspect` for unfamiliar repositories.** Plain `codex review`
+also runs natively.
+
+Managed host modes and Claude require a physical subdirectory of
+`~/Projects/Personal` or `~/Projects/Work`. Managed Codex checks the checkout
+root and rejects launches in the live Dotmaster checkout, including symlinks.
+
+```bash
+codex dev resume --all
+codex dev resume --last
+codex dev resume SESSION_ID
+codex dev --model MODEL "Investigate the failing tests"
+codex inspect "Explain the build without making changes"
+```
+
+`--all` opens the picker across the selected home's history. The launcher
+passes the current working directory on resume. Check the directory before
+editing, especially when selecting a conversation from another project.
+Development forwards CLI arguments including model, image and resume options.
+Use native Codex for configuration, permissions, remote endpoints and directory
+overrides. Use `codex dev mcp list` or `codex dev mcp get NAME` to inspect
+managed servers. Run configuration changes such as `codex mcp add` in the
+native home. These changes do not update the managed templates.
+For interactive approvals use the TUI. Non-interactive commands
+such as `exec` have their own approval behaviour.
+Restricted modes accept one quoted prompt, `-- "prompt"`, `resume`,
+`setup`, `policy-check`, `--help` or `--version`. Inspection also supports
+`mcp list` and `review --uncommitted`.
 
 ## Codex setup and state
 
-The Codex launcher requires Python 3.11 or later and the CLI configuration and
-resume interfaces verified with Codex CLI 0.177.3. Re-run the Fedora checks
-when upgrading. It runs the TUI in the foreground without the shared daemon.
-Native review in 0.177.3 and 0.177.4 creates its own in-process app server and
-rejects the interactive `--no-daemon` flag. The shim passes the same guarded
-configuration to that process.
-[Codex CLI dispatch](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/cli/src/main.rs#L1182-L1203) · [Local exec session](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/exec/src/lib.rs#L1097-L1104)
-
-On first use the launcher copies the reviewed `config.toml` and `AGENTS.md`
-from the same Stow source as the shim. The copies live under
-`~/.local/state/dotmaster/codex/guarded` and
-`~/.local/state/dotmaster/codex/dev`, in separate private directories. The two
-development approval settings use the same development home. Only one supervised session can
-run at a time across all repositories. While it runs, other development
-commands, including `codex dev policy-check`, are blocked. Multiple unattended
-sessions can run together. They block supervised launches so a supervised
-session cannot save a grant while an unattended session is using it.
-Guarded sessions use their own home and can run alongside either mode.
-
-Review changes to the tracked files before running `codex setup` and
-`codex dev setup` again. The launcher accepts the TUI's
-`screen_reader_detection_done = true` marker and its
-`model_availability_nux` startup tooltip counters. Other configuration
-differences still block launch. Setup refreshes only the two files. For manual
-sign-in, initialise the selected home and run the native login command from
-your terminal.
+The managed launcher requires Python 3.11 or later. Run the
+[Fedora checks](verification.md) after upgrading Codex. The configuration
+checks target CLI 0.177.3. On upgrade, close existing sessions and refresh
+the selected snapshots after reviewing the tracked templates and instructions.
 
 ```bash
-codex setup
+codex inspect setup
 codex dev setup
-CODEX_HOME="$HOME/.local/state/dotmaster/codex/guarded" "$HOME/.local/bin/codex" login
-CODEX_HOME="$HOME/.local/state/dotmaster/codex/dev" "$HOME/.local/bin/codex" login
+codex dev --unattended setup
+codex inspect policy-check
+codex dev policy-check
+codex dev --unattended policy-check
 ```
 
-Each login uses the CLI's file-backed credential store inside its private home.
-Keep those directories out of workspaces and backups intended for sharing.
-Existing login, rules and history under `~/.codex` stay there. Skills can also
-be discovered from the checkout, `~/.agents/skills` and system locations.
-Treat skill instructions as project input and review executable skill scripts
-before using them. Project `AGENTS.md` discovery still applies.
-[Authentication](https://learn.chatgpt.com/docs/auth) · [Skill discovery](https://learn.chatgpt.com/docs/build-skills)
+Managed homes are under `~/.local/state/dotmaster/codex`. Inspection reuses
+`guarded`, development keeps `dev`, and legacy unattended sessions now use
+`unattended`. Existing shared history stays in `dev`. Sign in separately
+where needed, for example with
+`CODEX_HOME="$HOME/.local/state/dotmaster/codex/unattended" "$HOME/.local/bin/codex" login`.
+Keep these homes private. Setup replaces only the configuration and global
+instructions. It takes an exclusive lock in that home. Other launches can
+run concurrently. Avoid overlapping edits and never save approval rules.
+The launcher accepts the TUI's screen-reader detection marker and tooltip
+counters. Other configuration drift blocks startup until reviewed.
 
 ## Enforcement and approvals
 
-Ordinary commands use the same workspace profile in all three invocations.
-It protects the Git metadata, policy directories, live checkout and known secret
-paths, filters shell environment variables and disables shell networking. The
-client still needs its own connection to OpenAI. Cached search and GitHub MCP
-calls use separate paths. `/tmp` remains available for temporary work.
-Keep real credentials outside workspaces, temporary shared storage and Git
-history. Linux deny globs are bounded and evaluated at sandbox startup.
-[Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
+Inspection and legacy unattended mode use `codex-restricted.toml`. Inspection
+inherits its secret denials and changes the workspace root to read-only.
+Temporary storage remains available. Linux deny globs are bounded and evaluated
+at sandbox startup. Keep credentials outside workspaces. Shell networking and
+web search are disabled. The client still needs its own OpenAI connection.
+
+Supervised development uses `codex-dev.toml` and the built-in `:workspace`
+profile. This removes the explicit root and Docker socket denials that
+prevented approved commands from running. **Assume broad host read access**,
+including personal files and credentials. Project instructions guide behaviour
+but cannot enforce confidentiality. The live checkout launch check does
+not prevent a supervised command accessing it from elsewhere.
+
+Development preserves the terminal's Docker context, host, configuration
+directory and TLS settings, plus Compose file selection, project name,
+profiles, environment file selection and path handling. The explicit list is
+in `codex-dev.toml`. Do not put credentials in these values. Other exported
+variables used for Compose interpolation may still be absent. Check the
+[effective target inside the session](verification.md#supervised-compose-acceptance)
+before approving changes. Restart Codex after changing terminal settings.
+
+Use **approve once**. Check the command, working directory, scripts, Compose
+files, mounts and target daemon before approval. An approved command can use
+your login privileges. Rootful Docker can grant host root access. A Compose
+project name does not isolate a daemon. Test on disposable data and keep
+production access separate. If the CLI offers a persistent rule, decline it.
+[Docker daemon security](https://docs.docker.com/engine/security/) · [Compose trust model](https://docs.docker.com/compose/trust-model/)
 
 The launcher marks the checkout untrusted for configuration loading and checks
 the resolved configuration before launch. It rejects active project overrides,
@@ -89,22 +113,6 @@ launcher. Ordinary sandboxed commands remain subject to the OS sandbox even if
 they invoke another program. Use the supported shims for agent sessions.
 [Codex configuration precedence](https://learn.chatgpt.com/docs/config-file/config-basic)
 
-A supervised escalation requires a human response. With explicit filesystem
-denials, Codex CLI 0.177.3 retains the OS sandbox for approved commands. It
-tries to broaden filesystem access while keeping the denials. Dotmaster's
-explicit `:root = "deny"` makes Codex keep the original filesystem policy,
-so a command can still fail after approval. Recheck this behaviour after CLI
-updates. With profiles that allow sandbox bypass, an approved command and its
-subprocesses can run with the host account's normal privileges.
-[Codex 0.177.3 approved-command policy](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/protocol/src/permissions/target.rs#L41-L90)
-
-Review the resolved operation, working directory and executable inputs. Use
-**approve once**. The stock CLI may offer to persist an execution rule, which
-can authorise host execution without a prompt under policies that permit
-bypass, even under `never`. Dotmaster starts with no such rules and refuses
-launches that find them. A user saving a rule in a running supervised session
-can affect that session. Exit and review the rule before starting another
-session. Automatic approval review is disabled.
 [Approvals and sandboxing](https://learn.chatgpt.com/docs/agent-approvals-security) · [Execution rules](https://learn.chatgpt.com/docs/agent-configuration/rules)
 
 The Claude launcher enables the sandbox, requires it to initialise, disables
@@ -118,7 +126,7 @@ reported that its Linux sandbox ignored `Edit` and `Read` globs. Keep real
 credentials outside agent workspaces and verify any path protections separately.
 [Claude sandboxing](https://code.claude.com/docs/en/sandboxing)
 
-## Preparing an unattended frontend task
+## Preparing a legacy unattended frontend task
 
 1. Agree the implementation scope and verification commands. Use the project's
    documentation and `AGENTS.md` for its package manager, script names and
@@ -154,49 +162,9 @@ independently isolated environment with that service access.
 
 ## Git and GitHub workflows
 
-Use `git --no-optional-locks status`, `git diff`, `git log` and `git show`
-inside the sandbox. On CLI 0.177.3 the retained root denial can also keep Git
-metadata read-only after a one-time supervised approval. If Git remains
-blocked, have the user perform the authorised local mutation in their regular
-terminal. Review the current index and preserve pre-existing staged work.
-Review applicable hooks, filters, signing and linked metadata before any host
-execution. An explicit commit request authorises that operation
-conversationally, subject to the CLI's technical policy.
-
-The experimental Git write probe runs only on a disposable standalone
-repository. No Git write profile is enabled by the launcher. A profile that
-writes Git metadata also grants ordinary sandbox processes the ability to
-modify the permitted metadata. Linked worktrees and borrowed Git object stores
-increase the scope of a write grant.
-[Git repository layout](https://git-scm.com/docs/gitrepository-layout.html) · [Git hooks](https://git-scm.com/docs/githooks)
+Inspect the working tree and index before edits. Review applicable hooks,
+filters and signing before approving Git mutations. Obtain explicit authority
+for commits, pushes and merges. The optional Git metadata probe only runs in
+a disposable repository.
 
 For supervised GitHub access, follow the [GitHub MCP setup guide](github-mcp.md).
-
-## Docker-heavy projects
-
-The development sandbox grants no Docker socket access. A rootful daemon can
-confer root-level host authority. A rootless daemon running as your login user
-can still mount files that the user can access. A Compose project name scopes
-resource names. It does not restrict a client with access to the daemon.
-[Docker daemon security](https://docs.docker.com/engine/security/) · [Compose trust model](https://docs.docker.com/compose/trust-model/)
-
-Running Codex **on the host** against prestarted services still requires daemon
-access for commands such as `docker compose exec`. For unattended work,
-prepare a reviewed development environment while supervised and run **Codex
-inside it**, with project files, prepared toolchains and disposable data. Run
-application commands directly there. Keep the host daemon socket, personal
-home, signing agents and production credentials out of the environment. Arrange
-Codex sign-in and client connectivity independently of shell egress. Confirm the
-Linux sandbox can initialise inside the environment, that allowed service access
-works, and that tests can write their outputs. If the nested sandbox prevents
-application commands from reaching the test database, provide the service
-inside an independently enforced boundary and verify the resulting access before
-using it unattended. Keep dependencies and images prepared before the run.
-
-Container lifecycle while unattended requires an independently restricted
-Docker environment, such as a separate non-privileged development account or a
-VM. Pin the intended daemon endpoint and fail on an unavailable endpoint.
-Rootless installation and migration are separate from Dotmaster setup.
-[Rootless Docker](https://docs.docker.com/engine/security/rootless/) · [Docker contexts](https://docs.docker.com/engine/manage-resources/contexts/)
-
-See [Fedora verification](verification.md) for testing, deployment and rollback.

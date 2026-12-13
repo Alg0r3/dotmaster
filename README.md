@@ -110,14 +110,16 @@ for instructions on scanning Git history.
 
 ## Agent launchers
 
-Run the launchers from a project under `~/Projects/Personal` or
+Run managed host modes and Claude from a project under `~/Projects/Personal` or
 `~/Projects/Work`. Use the separate development checkout for Dotmaster.
 
 | Command | Purpose |
 | --- | --- |
-| `codex` | Edit with guarded permissions |
+| `codex` | Native CLI with native arguments and state |
+| `codex inspect` | Explore a project with read-only workspace access |
 | `codex dev` | Work interactively with supervised approvals |
-| `codex dev --unattended` | Run with escalation requests automatically denied |
+| `codex dev --unattended` | Legacy restricted editing without escalation |
+| `codex auto` | Run inside a [dedicated KVM guest](docs/codex-vm.md) |
 | `claude` | Start Claude Code |
 
 - [Agent launchers](docs/agents.md) covers setup, sign-in, permissions and examples.

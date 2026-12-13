@@ -1,41 +1,57 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+shim_path="$(realpath -- "${BASH_SOURCE[0]}")"
+case "${1-}" in
+    inspect) mode=inspect; shift ;;
+    dev)
+        mode=supervised
+        shift
+        if [[ "${1-}" == --unattended ]]; then
+            mode=unattended
+            shift
+        fi
+        ;;
+    auto)
+        shift
+        exec /usr/bin/python3 -I "${shim_path%/*}/codex-auto.py" "$@"
+        ;;
+    *)
+        binary="$HOME/.local/bin/codex"
+        if [[ "$binary" -ef "${BASH_SOURCE[0]}" ]]; then
+            echo 'codex: executable points back to the shim' >&2
+            exit 126
+        fi
+        exec "$binary" "$@"
+        ;;
+esac
+
 usage_error() {
-    printf '%s\n' 'codex shim: use codex [dev [--unattended]] [<prompt> | -- <prompt> | resume | setup | policy-check | --help | --version], codex review --uncommitted, or codex mcp list' >&2
+    echo 'Restricted mode accepts a quoted prompt, resume, policy-check, --help or --version. Use codex for native arguments.' >&2
     exit 126
 }
 
-mode=guarded
-if [[ "${1-}" == dev ]]; then
-    mode=supervised
-    shift
-    if [[ "${1-}" == --unattended ]]; then
-        mode=unattended
-        shift
-    fi
+if [[ "$mode" != supervised ]]; then
+    case "$#" in
+        0) ;;
+        1)
+            case "$1" in
+                --help|--version|resume|policy-check) ;;
+                setup) ;;
+                -*) usage_error ;;
+                *) set -- -- "$1" ;;
+            esac
+            ;;
+        2)
+            case "$1" in
+                --) ;;
+                review) [[ "$mode" == inspect && "$2" == --uncommitted ]] || usage_error ;;
+                mcp) [[ "$mode" == inspect && "$2" == list ]] || usage_error ;;
+                *) usage_error ;;
+            esac
+            ;;
+        *) usage_error ;;
+    esac
 fi
 
-case "$#" in
-    0) ;;
-    1)
-        case "$1" in
-            --help|--version|resume|policy-check) ;;
-            setup) [[ "$mode" != unattended ]] || usage_error ;;
-            -*) usage_error ;;
-            *) set -- -- "$1" ;;
-        esac
-        ;;
-    2)
-        case "$1" in
-            --) ;;
-            review) [[ "$mode" == guarded && "$2" == --uncommitted ]] || usage_error ;;
-            mcp) [[ "$mode" == guarded && "$2" == list ]] || usage_error ;;
-            *) usage_error ;;
-        esac
-        ;;
-    *) usage_error ;;
-esac
-
-shim_path="$(realpath -- "${BASH_SOURCE[0]}")"
 source "${shim_path%/*}/ai-launcher.bash" codex "$mode" "$@"

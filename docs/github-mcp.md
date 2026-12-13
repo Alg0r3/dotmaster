@@ -1,8 +1,8 @@
 # GitHub MCP for supervised Codex sessions
 
 [Set up the Codex launcher](agents.md#codex-setup-and-state) first. If you
-updated an existing installation, refresh both mode snapshots with
-`codex setup` and `codex dev setup`.
+updated an existing installation, refresh the supervised snapshot with
+`codex dev setup`.
 
 ## Store the token on Fedora
 
@@ -27,8 +27,8 @@ In an approved checkout, run `codex dev policy-check` to confirm that the
 launcher reports **GitHub MCP enabled**, then run `codex dev` as usual. The launcher
 looks up the token when your terminal is connected to the desktop keyring
 session. A `GITHUB_MCP_TOKEN` exported in your terminal takes precedence.
-Without either source, `codex dev` starts with local tools. Guarded and
-unattended sessions keep their existing tool policy.
+Without either source, `codex dev` starts with local tools. Inspection and legacy
+unattended sessions omit this integration. Native Codex inherits exported variables.
 
 ## Access and approvals
 
@@ -90,7 +90,7 @@ python3 scripts/check-launchers.py --codex "$HOME/.local/bin/codex" LauncherTest
 ```
 
 Discovery alone cannot confirm that a session can use the instructions.
-After deployment, start `codex dev` in two approved checkouts, one at a time.
+After deployment, start `codex dev` in two approved checkouts, in turn.
 Check that both names appear in the skill picker. In each session, try the
 draft example above and `$pull-request Draft a title and body for the current
 branch. Do not publish.` Confirm that Codex can load each skill and that no

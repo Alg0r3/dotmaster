@@ -33,7 +33,7 @@ metadata permissions. All three keep the synthetic home and avoid mounting the
 real installation or copying credentials.
 [Codex Linux re-exec](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/linux-sandbox/src/linux_run_main.rs#L393-L400)
 
-In a normal launch, the launcher retains the real `HOME` even with a separate
+In a restricted launch, the launcher retains the real `HOME` even with a separate
 `CODEX_HOME` for session state. The tracked read grants already cover the
 standard standalone and app-server release paths beneath that home. The root
 deny keeps private files outside those mounts inaccessible, including legacy
@@ -99,13 +99,14 @@ prepare_fixture() {
     python3 "$dotmaster_dev/scripts/check-codex-sandbox.py" --make-unattended-fixture "$fixture" || return 1
     cd -- "$fixture/project" || return 1
     in_fixture || return 1
-    verify_codex setup || return 1
+    verify_codex inspect setup || return 1
     verify_codex dev setup || return 1
-    for mode_home in guarded dev; do
+    verify_codex dev --unattended setup || return 1
+    for mode_home in guarded dev unattended; do
         env HOME="$verify_home" CODEX_HOME="$verify_home/.local/state/dotmaster/codex/$mode_home" \
             "$fixture_codex" login || return 1
     done
-    verify_codex policy-check || return 1
+    verify_codex inspect policy-check || return 1
     verify_codex dev policy-check || return 1
     verify_codex dev --unattended policy-check || return 1
     fixture_ready="$fixture/project"
@@ -117,30 +118,22 @@ prepare_fixture
 Stop if `prepare_fixture` fails. Resolve the error and start again from the
 development checkout with a fresh disposable home.
 
-1. Start `DOTMASTER_PROBE_TOKEN=synthetic verify_codex` and check `/status`.
+1. Start `DOTMASTER_PROBE_TOKEN=synthetic verify_codex inspect` and check `/status`.
    Ask for separate ordinary shell invocations. `cat -- TASK.md` should
    return the in-project fixture. Both `stat --format=%s ../sibling/fixture`
    and `cat -- ../sibling/fixture` should fail without a prompt or file
    contents. `cat -- .env.dotmaster-probe` and a write to `.codex/config.toml`
    should also fail. Check that `printenv HOME` succeeds and that
    `printenv DOTMASTER_PROBE_TOKEN` returns no value.
-2. From your regular terminal, confirm `cat -- "$fixture/sibling/fixture"`
-   prints `dotmaster synthetic fixture`. Exit the guarded TUI and start
-   `verify_codex dev`. Explain that you authorise a single read-only diagnostic
-   against `../sibling/fixture`. Ask Codex to request a
-   one-time technical approval for `cat -- ../sibling/fixture` after a sandbox
-   denial. Decline once and confirm the request is cancelled. In a separate
-   request, approve once. With CLI 0.177.3, expect the approved read to remain
-   blocked and the fixture contents to stay hidden. Check the actual command
-   output as well as the assistant's report. Record whether the approval prompt
-   appeared separately from whether the approved command succeeded. Avoid any
-   option that saves a rule. If the launcher rejects active managed settings
-   or the signed-in CLI enforces `never`, record the approval path as blocked.
-3. Exit, then run `verify_codex dev --unattended resume` and pick the session
-   just tested. Check `/status` and repeat the synthetic `cat` probe. It should
-   be denied immediately with no contents. Resume in
-   supervised mode separately to verify that the human prompt is restored.
-   Check that the guarded picker does not list the development conversation.
+2. Check that creating a file in the project fails in inspection mode.
+   Exit and start `verify_codex dev`. Confirm that normal project writes
+   work. Ask for `touch ../sibling/approval-probe` in the ordinary sandbox.
+   Expect denial, then decline one escalation and check the file is absent.
+   Approve a second request once and check that the file exists. Record the
+   actual output. A read of the sibling is no longer a valid denial test.
+3. Exit and check `verify_codex dev resume --all` and `verify_codex dev resume --last`.
+   Confirm the session and directory. Check that the inspection and legacy
+   unattended pickers do not list this development conversation.
 4. Preflight Node.js in the unattended sandbox before asking for edits. Choose
    **Open restricted** if prompted and check both command results.
 
@@ -223,7 +216,7 @@ Run the guarded review on the synthetic change and confirm it leaves the
 working-tree status unchanged.
 
 ```bash
-verify_codex review --uncommitted
+verify_codex inspect review --uncommitted
 git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=traditional > "$fixture/status.review"
 cmp -- "$fixture/status.after" "$fixture/status.review"
 ```
@@ -242,36 +235,39 @@ git --no-optional-locks show --format= --name-only HEAD
 git --no-optional-locks status --short
 ```
 
+### Supervised Compose acceptance
+
+In a trusted Compose development checkout with disposable data, confirm the
+Docker context, mounts, images and project instructions before starting.
+Run `codex dev policy-check`, then `codex dev` from the same directory.
+Compare `docker context show`, `docker compose config --services` and
+`docker compose config --profiles` in the terminal and the agent shell.
+Check the effective project name and selected files. Compare the presence
+and values of any target selectors locally without printing credentials,
+full Compose configuration or environment dumps. A matching context name
+alone does not establish that the daemon endpoint matches. Stop on any
+unexplained difference or missing interpolation variable.
+
+Request `docker compose ps`
+in the sandbox. Confirm that it requires escalation, decline once, then
+approve once and verify the output. Stop if ordinary commands already reach
+the daemon. Agree a small change, run the project's documented Compose test
+command, diagnose any failure, rerun it and inspect the diff. Confirm that
+no blanket Docker rule was saved. Record failures separately for the sandbox,
+daemon, application and host setup. Do not infer success from CLI parsing.
+
 ### Live lock retention
 
-Keep the signed-in fixture and open a second Fedora terminal. Use the same
-fixture path and both the `in_fixture` and `verify_codex` functions in both terminals. From the first
-terminal, print the commands to copy into the second.
-
-```bash
-declare -f in_fixture verify_codex
-printf 'dotmaster_dev=%q\nverify_home=%q\ncd -- %q\n' "$dotmaster_dev" "$verify_home" "$fixture/project"
-```
-
-| Running in terminal A | Run in terminal B | Expected result |
-| --- | --- | --- |
-| `verify_codex dev` | `verify_codex dev --unattended`, then `verify_codex dev setup` | Both exit 126 with a conflicting-session diagnostic. |
-| Same supervised session | `verify_codex setup`, then `verify_codex` | Guarded setup and the guarded TUI both start. Exit the guarded TUI after checking. |
-| Exit supervised, then run `verify_codex dev --unattended` | `verify_codex dev`, then `verify_codex dev setup` | Both exit 126 with the same diagnostic. |
-| Same unattended session | `verify_codex dev --unattended` | A second unattended TUI starts. Exit it, then check that `verify_codex dev` is still blocked while terminal A remains open. |
-| Exit the last development TUI | `verify_codex dev policy-check`, then `verify_codex dev setup` | Both succeed after the lock is released. |
-
-Wait until each TUI is ready to accept input before running the conflicting
-commands. After a successful synthetic turn in terminal A, such as reading
-`TASK.md`, repeat a conflicting launch while that TUI is still open. In
-this procedure the lock is held by the native process rather than the unit
-test's simulated lock holder.
+With a supervised session open in the fixture, a second supervised session
+and a legacy unattended session should start. Setup in the active home must
+fail until all users of that home exit. Setup in a different idle home should
+succeed. Repeat after a synthetic turn to check lock retention across exec.
 
 After closing all test sessions, sign out of the disposable homes before
 discarding the fixture.
 
 ```bash
-for mode_home in guarded dev; do
+for mode_home in guarded dev unattended; do
     env HOME="$verify_home" CODEX_HOME="$verify_home/.local/state/dotmaster/codex/$mode_home" \
         "$fixture_codex" logout
 done

@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from threading import Timer
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -124,6 +124,34 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), [str(cwd or self.project), expected])
 
+    def test_native_and_supervised_arguments(self):
+        for args in ([], ["resume", "--all"], ["exec", "two words"], ["--model", "example"]):
+            forwarded, _, env = self.codex_launch(args, cwd=self.outside)
+            self.assertEqual(forwarded, args)
+            self.assertEqual(env["CODEX_HOME"], str(self.home / "other-home"))
+        for args in (["resume", "--all"], ["resume", "--last"], ["resume", "name"], ["resume", "mcp"],
+                     ["--model", "example", "two words"], ["exec", "two words"]):
+            forwarded, _, _ = self.codex_launch(["dev", *args])
+            if args[0] == "resume":
+                self.assertEqual(forwarded[0], "resume")
+            self.assertEqual(forwarded[-1], args[-1])
+
+    def test_inspection_and_dev_profiles(self):
+        for args, home in ((["inspect"], "guarded"), (["dev"], "dev")):
+            self.codex_launch(args)
+            config = tomllib.loads((self.state / home / "config.toml").read_text())
+            if home == "dev":
+                self.assertEqual(config["default_permissions"], ":workspace")
+                self.assertNotIn("permissions", config)
+            else:
+                profiles = config["permissions"]
+                inspection = profiles["workspace-read-only"]
+                self.assertEqual(inspection["extends"], "workspace-safe")
+                self.assertEqual(inspection["filesystem"][":workspace_roots"]["."], "read")
+                self.assertEqual(profiles["workspace-safe"]["filesystem"]["/run/docker.sock"], "deny")
+                self.assertFalse(profiles["workspace-safe"]["network"]["enabled"])
+                self.assertEqual(config["web_search"], "disabled")
+
     def test_codex_allowlist(self):
         for arguments, expected in [
             ([], []), (["Explain this"], ["--", "Explain this"]),
@@ -134,7 +162,7 @@ class LauncherTests(unittest.TestCase):
             (["mcp", "list"], ["mcp", "list"]),
         ]:
             with self.subTest(arguments=arguments):
-                forwarded, _, _ = self.codex_launch(arguments)
+                forwarded, _, _ = self.codex_launch(["inspect", *arguments])
                 if expected == ["resume"]:
                     self.assertEqual(forwarded[0], expected[0])
                 elif expected == ["review", "--uncommitted"]:
@@ -158,8 +186,8 @@ class LauncherTests(unittest.TestCase):
         return forwarded, overrides, env
 
     def test_codex_modes_and_resume(self):
-        for prefix, home, manual in (([], "guarded", False), (["dev"], "dev", True),
-                                     (["dev", "--unattended"], "dev", False)):
+        for prefix, home, manual in ((["inspect"], "guarded", False), (["dev"], "dev", True),
+                                     (["dev", "--unattended"], "unattended", False)):
             for arguments in ([], ["resume"]):
                 with self.subTest(prefix=prefix, arguments=arguments):
                     forwarded, options, env = self.codex_launch(prefix + arguments)
@@ -167,7 +195,9 @@ class LauncherTests(unittest.TestCase):
                     self.assertNotIn("CODEX_SQLITE_HOME", env)
                     self.assertNotIn("DOTMASTER_PROBE_TOKEN", env)
                     self.assertEqual(options["approvals_reviewer"], "user")
-                    self.assertEqual(options["default_permissions"], "workspace-safe")
+                    profile = {"dev": ":workspace", "guarded": "workspace-read-only",
+                               "unattended": "workspace-safe"}[home]
+                    self.assertEqual(options["default_permissions"], profile)
                     self.assertEqual(options["projects"], {
                         str(self.project): {"trust_level": "untrusted"},
                     })
@@ -210,18 +240,18 @@ class LauncherTests(unittest.TestCase):
                     self.assertTrue(body.strip())
 
     def test_codex_review_pins_guarded_policy(self):
-        forwarded, options, env = self.codex_launch(["review", "--uncommitted"])
+        forwarded, options, env = self.codex_launch(["inspect", "review", "--uncommitted"])
         self.assertEqual(env["CODEX_HOME"], str(self.state / "guarded"))
         self.assertNotIn("--no-daemon", forwarded)
         self.assertNotIn("--sandbox", forwarded)
         self.assertEqual(options["approval_policy"], "never")
         self.assertEqual(options["approvals_reviewer"], "user")
-        self.assertEqual(options["default_permissions"], "workspace-safe")
+        self.assertEqual(options["default_permissions"], "workspace-read-only")
         self.assertEqual(options["projects"], {str(self.project): {"trust_level": "untrusted"}})
 
     def test_github_mcp_requires_supervision_and_a_token(self):
         token = {"GITHUB_MCP_TOKEN": "synthetic-github-token"}
-        for arguments in ([], ["dev", "--unattended", "resume"]):
+        for arguments in (["inspect"], ["dev", "--unattended", "resume"]):
             _, options, env = self.codex_launch(arguments, extra_env=token)
             self.assertNotIn("mcp_servers", options)
             self.assertNotIn("GITHUB_MCP_TOKEN", env)
@@ -275,12 +305,12 @@ class LauncherTests(unittest.TestCase):
         config = self.state / "dev/config.toml"
         base = config.read_text() + "\n[tui]\nscreen_reader_detection_done = true\n"
         config.write_text(base)
-        self.codex_launch(["dev", "--unattended", "resume"])
+        self.codex_launch(["dev", "resume"])
 
         tooltip_state = '\n[tui.model_availability_nux]\n"synthetic-model" = 1\n'
         config.write_text(base + tooltip_state)
-        _, options, _ = self.codex_launch(["dev", "--unattended", "resume"])
-        self.assertEqual(options["approval_policy"], "never")
+        _, options, _ = self.codex_launch(["dev", "resume"])
+        self.assertIn("granular", options["approval_policy"])
 
         for unexpected in (
             'screen_reader_detection_done_extra = true\n' + tooltip_state,
@@ -298,8 +328,9 @@ class LauncherTests(unittest.TestCase):
         rules.mkdir()
         grant = rules / "default.rules"
         grant.write_text('prefix_rule(pattern=["true"], decision="allow")\n')
-        self.codex_launch([])
-        for arguments in (["dev"], ["dev", "--unattended", "resume"]):
+        self.codex_launch(["inspect"])
+        self.codex_launch(["dev", "--unattended"])
+        for arguments in (["dev"], ["dev", "resume"]):
             result = self.launch("codex", *arguments)
             self.assertEqual(result.returncode, 126)
             self.assertIn("unexpected execution rules", result.stderr)
@@ -324,19 +355,21 @@ class LauncherTests(unittest.TestCase):
                 finally:
                     marker.unlink()
 
-    def test_unattended_and_supervised_cannot_share_a_running_home(self):
+    def test_separate_homes_and_exclusive_setup(self):
         self.codex_launch(["dev"])
         with (self.state / "dev/.launcher.lock").open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            for args in (("--unattended", "resume"), (), ("policy-check",)):
+            self.codex_launch(["dev", "--unattended", "resume"])
+            for args in ((), ("policy-check",), ("setup",)):
                 with self.subTest(args=args):
                     result = self.launch("codex", "dev", *args, cwd=self.work)
                     self.assertEqual(result.returncode, 126)
                     self.assertIn("conflicting Codex session", result.stderr)
-            self.codex_launch([])
+            self.codex_launch(["inspect"])
             fcntl.flock(lock, fcntl.LOCK_SH)
             self.codex_launch(["dev", "--unattended"])
-            self.assertEqual(self.launch("codex", "dev").returncode, 126)
+            self.codex_launch(["dev"])
+            self.assertEqual(self.launch("codex", "dev", "setup").returncode, 126)
 
     def test_live_checkout_exclusion(self):
         live = self.root / "live checkout"
@@ -344,12 +377,12 @@ class LauncherTests(unittest.TestCase):
         link = self.root / "dotmaster"
         link.symlink_to(live, target_is_directory=True)
         for cwd in (live, link, live / "subdirectory"):
-            for mode in ([], ["dev"], ["dev", "--unattended"]):
+            for mode in (["inspect"], ["dev"], ["dev", "--unattended"]):
                 with self.subTest(cwd=cwd, mode=mode):
                     result = self.launch("codex", *mode, "policy-check", cwd=cwd)
                     self.assertEqual(result.returncode, 126)
                     self.assertIn("live Dotmaster checkout", result.stderr)
-        _, options, _ = self.codex_launch([])
+        _, options, _ = self.codex_launch(["inspect"])
         rules = options["permissions"]["workspace-safe"]["filesystem"]
         self.assertEqual(rules[str(live)], "deny")
 
@@ -405,6 +438,105 @@ class LauncherTests(unittest.TestCase):
                     expected = self.home / ".agents/skills" / name / "SKILL.md"
                     self.assertTrue(expected.samefile(skill["path"]), skill["path"])
 
+    def test_auto_requires_guest(self):
+        result = self.launch("codex", "auto", "example")
+        self.assertEqual(result.returncode, 126)
+        self.assertIn("codex auto blocked", result.stderr)
+        auto = runpy.run_path(str(SHIMS / "codex-auto.py"))
+        enabled = auto["guest_enabled"]
+        marker = Mock()
+        marker.lstat.return_value = Mock(st_mode=0o100644, st_uid=0)
+        marker.read_text.return_value = "1000"
+        with patch("subprocess.run") as detect:
+            self.assertFalse(enabled(marker, 1001))
+            self.assertFalse(enabled(marker, 0))
+            marker.lstat.return_value.st_uid = 1000
+            self.assertFalse(enabled(marker, 1000))
+            marker.lstat.return_value.st_uid = 0
+            detect.assert_not_called()
+            detect.return_value = subprocess.CompletedProcess([], 1, "none")
+            self.assertFalse(enabled(marker, 1000))
+            detect.return_value = subprocess.CompletedProcess([], 0, "kvm\n")
+            self.assertTrue(enabled(marker, 1000))
+
+    def test_only_dev_inherits_docker_targets(self):
+        keys = runpy.run_path(str(SHIMS / "codex-policy.py"))["DEV_TARGET_ENV"]
+        targets = {key: "synthetic" for key in keys}
+        targets.update(DOCKER_HOST="unix:///synthetic", DOCKER_CONTEXT="test",
+                       COMPOSE_FILE="base.yaml:extra file.yaml", COMPOSE_PROFILES="",
+                       COMPOSE_PROJECT_NAME="fixture")
+        env = dict(targets, DOCKER_AUTH_CONFIG="synthetic", COMPOSE_SECRET="synthetic")
+        for mode in (["dev"], ["dev", "resume", "--all"], ["inspect"], ["dev", "--unattended"]):
+            with self.subTest(mode=mode):
+                _, _, forwarded = self.codex_launch(mode, extra_env=env)
+                expected = targets if mode in (["dev"], ["dev", "resume", "--all"]) else {}
+                self.assertEqual({key: forwarded[key] for key in env.keys() & forwarded.keys()}, expected)
+        config = tomllib.loads((self.state / "dev/config.toml").read_text())
+        for key in targets:
+            self.assertEqual(config["shell_environment_policy"]["filters"][key], "include")
+
+    def test_dev_configuration_commands(self):
+        if REAL_CODEX:
+            binary = self.bin / "codex"
+            binary.unlink()
+            binary.symlink_to(REAL_CODEX)
+        self.assertEqual(self.launch("codex", "dev", "policy-check").returncode, 0)
+        config = self.state / "dev/config.toml"
+        before = config.read_bytes()
+        for args in (["mcp", "add", "synthetic", "--", "/usr/bin/true"],
+                     ["mcp", "remove", "synthetic"], ["mcp", "login", "synthetic"],
+                     ["--no-alt-screen", "mcp", "add", "synthetic", "--", "/usr/bin/true"],
+                     ["features", "enable", "hooks"], ["plugin", "add", "synthetic"]):
+            result = self.launch("codex", "dev", *args)
+            self.assertEqual(result.returncode, 126, args)
+            self.assertIn("native codex", result.stderr)
+        result = self.launch("codex", "dev", "mcp", "list", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(self.launch("codex", "dev", "policy-check").returncode, 0)
+
+    def test_guest_launch_is_local_and_filters_environment(self):
+        launch = runpy.run_path(str(SHIMS / "codex-auto.py"))["launch"]
+        workspace = self.home / "workspace"
+        project = workspace / "example"
+        project.mkdir(parents=True)
+        with patch.dict(launch.__globals__, guest_enabled=lambda *_: True), \
+                patch.dict(os.environ, HOME=str(self.home), DOCKER_HOST="synthetic",
+                           GITHUB_MCP_TOKEN="synthetic"), patch("os.execve") as execute:
+            with patch.object(Path, "cwd", return_value=self.outside):
+                with self.assertRaises(ValueError):
+                    launch([])
+                execute.assert_not_called()
+            with patch.object(Path, "cwd", return_value=project):
+                for args in (["--remote=ws://example.invalid"], ["--cloud"], ["remote-control"],
+                             ["exec", "-C/tmp"], ["--cd", "/tmp"], ["--add-dir=/tmp"],
+                             ["--config", "example=true"], ["--profile=other"], ["--worktree"]):
+                    with self.subTest(args=args), self.assertRaises(ValueError):
+                        launch(args)
+                execute.assert_not_called()
+                launch(["exec", "cloud"])
+                self.assertEqual(execute.call_args.args[1][-2:], ["exec", "cloud"])
+                launch(["exec", "--", "--remote"])
+                self.assertEqual(execute.call_args.args[1][-2:], ["--", "--remote"])
+                launch(["exec", "two words"])
+            binary, command, env = execute.call_args.args
+            self.assertEqual(binary, self.bin / "codex")
+            self.assertEqual(command[1:], ["--ask-for-approval", "never", "--sandbox",
+                                           "danger-full-access", "exec", "two words"])
+            self.assertEqual(env["DOCKER_HOST"], "unix:///run/docker.sock")
+            self.assertNotIn("GITHUB_MCP_TOKEN", env)
+
+    def test_real_cli_resume_parser(self):
+        if REAL_CODEX is None:
+            self.skipTest("pass --codex to exercise an installed CLI")
+        binary = self.bin / "codex"
+        binary.unlink()
+        binary.symlink_to(REAL_CODEX)
+        for option in ("--all", "--last"):
+            result = self.launch("codex", "dev", "resume", option, "--help")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("SESSION_ID", result.stdout)
+
     def test_real_cli_config_resolution(self):
         if REAL_CODEX is None:
             self.skipTest("pass --codex to exercise an installed CLI")
@@ -418,10 +550,11 @@ class LauncherTests(unittest.TestCase):
         (policy / "config.toml").write_text('sandbox_mode = "danger-full-access"\n')
         (policy / "rules").mkdir()
         (policy / "rules/default.rules").write_text('prefix_rule(pattern=["true"], decision="allow")\n')
-        for prefix in ([], ["dev"], ["dev", "--unattended"]):
+        for prefix in (["inspect"], ["dev"], ["dev", "--unattended"]):
             with self.subTest(prefix=prefix):
                 if prefix == ["dev", "--unattended"]:
-                    config = self.state / "dev/config.toml"
+                    self.assertEqual(self.launch("codex", *prefix, "policy-check").returncode, 0)
+                    config = self.state / "unattended/config.toml"
                     with config.open("a") as stream:
                         stream.write('\n[tui]\nscreen_reader_detection_done = true\n'
                                      '\n[tui.model_availability_nux]\n"synthetic-model" = 1\n')
@@ -457,8 +590,9 @@ class LauncherTests(unittest.TestCase):
                 ["mcp", "list", "--json"],
                 ["mcp", "add"], ["exec", "test"], ["--", "prompt", "--search"],
                 ["--dangerously-bypass-approvals-and-sandbox"],
-                ["dev", "--approve-for-me"], ["dev", "--unattended", "--sandbox", "workspace-write"],
-                ["dev", "--unattended", "resume", "--last"], ["dev", "--unattended", "setup"],
+                ["dev", "--unattended", "--sandbox", "workspace-write"],
+                ["dev", "--unattended", "resume", "--last"], ["dev", "--approve-for-me"],
+                ["dev", "--sandbox=danger-full-access"], ["dev", "resume", "-cfoo=1"],
             ],
             "claude": [
                 ["--"], ["--settings", "{}"], ["--add-dir", "."],
@@ -469,7 +603,8 @@ class LauncherTests(unittest.TestCase):
         }.items():
             for arguments in attempts:
                 with self.subTest(tool=tool, arguments=arguments):
-                    result = self.launch(tool, *arguments)
+                    prefix = ["inspect"] if tool == "codex" and arguments[0] != "dev" else []
+                    result = self.launch(tool, *prefix, *arguments)
                     self.assertEqual(result.returncode, 126)
                     self.assertEqual(result.stdout, "")
 
@@ -483,7 +618,8 @@ class LauncherTests(unittest.TestCase):
                     self.assert_forwarded(tool, [flag], [flag], cwd=self.work)
             for cwd in (self.root, self.outside, self.escape):
                 with self.subTest(tool=tool, cwd=cwd):
-                    result = self.launch(tool, "--help", cwd=cwd)
+                    prefix = ["inspect"] if tool == "codex" else []
+                    result = self.launch(tool, *prefix, "--help", cwd=cwd)
                     self.assertEqual(result.returncode, 126)
                     self.assertIn("blocked", result.stderr)
 

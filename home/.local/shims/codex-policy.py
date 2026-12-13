@@ -1,4 +1,4 @@
-"""Prepare and check Dotmaster's two local Codex homes before launching."""
+"""Prepare and check Dotmaster's managed Codex homes before launching."""
 
 from copy import deepcopy
 import fcntl
@@ -15,7 +15,7 @@ import tomllib
 
 SOURCE = Path(__file__).resolve().parents[2] / ".codex"
 SYSTEM_CONFIG = Path("/etc/codex")
-PROFILE = "workspace-safe"
+PROFILES = {"inspect": "workspace-read-only", "supervised": ":workspace", "unattended": "workspace-safe"}
 SUPERVISED = {"granular": {
     "sandbox_approval": True, "rules": False, "mcp_elicitations": False,
     "request_permissions": False, "skill_approval": False,
@@ -34,6 +34,15 @@ GITHUB_MCP = (
     'list_pull_requests = { approval_mode = "approve" }, '
     'search_pull_requests = { approval_mode = "approve" } } } }'
 )
+# Keep target selection consistent with the invoking terminal. Never forward
+# arbitrary Docker or Compose variables, which may contain credentials.
+DEV_TARGET_ENV = {
+    "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG",
+    "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH",
+    "COMPOSE_FILE", "COMPOSE_PATH_SEPARATOR", "COMPOSE_PROJECT_NAME",
+    "COMPOSE_PROFILES", "COMPOSE_ENV_FILES", "COMPOSE_DISABLE_ENV_FILE",
+    "COMPOSE_CONVERT_WINDOWS_PATHS",
+}
 CLIENT_ENV = {
     "PATH", "USER", "LOGNAME", "SHELL", "TERM", "COLORTERM", "LANG", "LANGUAGE",
     "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
@@ -79,8 +88,7 @@ def lock_home(state, exclusive):
         fcntl.flock(descriptor, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
     except BlockingIOError as error:
         raise PolicyError("close the conflicting Codex session in this home before continuing") from error
-    # Keep the lock across exec, so a supervised launch cannot add rules while
-    # an unattended launch is using the same home.
+    # Keep setup from replacing files underneath a running session.
     os.set_inheritable(descriptor, True)
 
 
@@ -109,10 +117,10 @@ def without_tui_state(config):
     return config
 
 
-def prepare_home(state, refresh):
+def prepare_home(state, refresh, template):
     check_policy_files(state)
     for name in ("config.toml", "AGENTS.md"):
-        source = (SOURCE / name).read_bytes()
+        source = (template if name == "config.toml" else SOURCE / name).read_bytes()
         target = state / name
         exists = present(target)
         if exists and not stat.S_ISREG(target.lstat().st_mode):
@@ -219,7 +227,7 @@ def validate_config(resolved, requirements, expected, state, tracked):
                 "projects", "project_root_markers", "web_search", "cli_auth_credentials_store"):
         if effective.get(key) != expected[key]:
             raise PolicyError(f"effective {key} differs from the requested policy")
-    if without_unset(effective["permissions"]) != expected["permissions"]:
+    if without_unset(effective.get("permissions") or {}) != expected.get("permissions", {}):
         raise PolicyError("effective permission profile differs from Dotmaster")
     if any(effective["shell_environment_policy"].get(key) != value
            for key, value in expected["shell_environment_policy"].items()):
@@ -240,7 +248,30 @@ def without_unset(value):
     return value
 
 
+def check_dev_options(arguments):
+    # The preflight checks managed settings. Keep overrides on the native path.
+    read_only = {"mcp": {"list", "get"}, "features": {"list"}, "plugin": {"list"}}
+    # Once the command is selected, session names and prompts are data.
+    selected = arguments and arguments[0] in {"resume", "fork", "exec", "e", "review"}
+    for index, arg in enumerate(arguments):
+        if arg == "--":
+            break
+        if not selected and arg in read_only:
+            if index != 0 or len(arguments) < 2 or arguments[1] not in read_only[arg]:
+                raise PolicyError("use native codex to manage CLI configuration")
+            selected = True
+        if arg.startswith(("-c", "-C", "-s", "-p", "-a", "-P")) or arg.split("=")[0] in {
+            "--config", "--cd", "--add-dir", "--sandbox", "--profile", "--permission-profile",
+            "--ask-for-approval", "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox",
+            "--dangerously-bypass-hook-trust", "--yolo", "--remote", "--remote-auth-token-env",
+            "--enable", "--disable", "--cloud", "--worktree", "--unattended", "--ignore-user-config",
+        }:
+            raise PolicyError("use native codex for permission, configuration or directory overrides")
+
+
 def launch(binary, mode, arguments):
+    if mode == "supervised":
+        check_dev_options(arguments)
     home = Path(os.environ["HOME"]).resolve(strict=True)
     cwd = Path.cwd()
     roots = [(home / "Projects" / name).resolve() for name in ("Personal", "Work")]
@@ -252,23 +283,28 @@ def launch(binary, mode, arguments):
         raise PolicyError("the checkout root must be beneath an approved projects directory")
 
     state_root = home / ".local/state/dotmaster/codex"
-    state = state_root / ("guarded" if mode == "guarded" else "dev")
+    state = state_root / {"inspect": "guarded", "supervised": "dev", "unattended": "unattended"}[mode]
+    profile = PROFILES[mode]
+    template = Path(__file__).with_name("codex-dev.toml" if mode == "supervised" else "codex-restricted.toml")
     original_umask = os.umask(0o077)
     if present(SYSTEM_CONFIG / "requirements.toml"):
         raise PolicyError("system requirements are present; review the managed policy in your terminal")
     check_policy_files(SYSTEM_CONFIG)
     refresh = arguments == ["setup"]
-    lock_home(state, exclusive=refresh or mode == "supervised")
-    prepare_home(state, refresh)
+    lock_home(state, exclusive=refresh)
+    prepare_home(state, refresh, template)
 
     env = {key: value for key, value in os.environ.items()
            if key in CLIENT_ENV or key.startswith("LC_")}
+    if mode == "supervised":
+        env.update({key: os.environ[key] for key in DEV_TARGET_ENV if key in os.environ})
     env.update(HOME=str(home), CODEX_HOME=str(state))
     uses_github = mode == "supervised" and arguments not in (["setup"], ["--help"], ["--version"])
     token = github_token(env) if uses_github else ""
 
-    tracked = tomllib.loads((SOURCE / "config.toml").read_text())
+    tracked = tomllib.loads(template.read_text())
     expected = deepcopy(tracked)
+    expected["default_permissions"] = profile
     expected["projects"] = {str(path): {"trust_level": "untrusted"} for path in {cwd, project}}
     project_settings = ", ".join(
         f'{json.dumps(path, ensure_ascii=False)} = {{ trust_level = "untrusted" }}'
@@ -286,11 +322,11 @@ def launch(binary, mode, arguments):
         "--config", f"projects = {{ {project_settings} }}",
         "--config", f"approval_policy = {approval}",
         "--config", 'approvals_reviewer = "user"',
-        "--config", f'default_permissions = "{PROFILE}"',
+        "--config", f'default_permissions = "{profile}"',
     ]
-    if live != home / "Projects/Personal/dotmaster":
-        expected["permissions"][PROFILE]["filesystem"][str(live)] = "deny"
-        options.extend(["--config", f'permissions.{PROFILE}.filesystem = '
+    if mode != "supervised" and live != home / "Projects/Personal/dotmaster":
+        expected["permissions"]["workspace-safe"]["filesystem"][str(live)] = "deny"
+        options.extend(["--config", f'permissions.workspace-safe.filesystem = '
                         f'{{ {json.dumps(str(live), ensure_ascii=False)} = "deny" }}'])
     if token:
         options.extend(["--config", GITHUB_MCP])
@@ -299,14 +335,14 @@ def launch(binary, mode, arguments):
     resolved, requirements = inspect_config(binary, options, env, cwd)
     validate_config(resolved, requirements, expected, state, tracked)
     if arguments in (["setup"], ["policy-check"]):
-        print(f"Codex {mode}: {PROFILE}, {approval}, user reviewer, state at {state}")
+        print(f"Codex {mode}: {profile}, {approval}, user reviewer, state at {state}")
         if token:
             print("GitHub MCP enabled")
         return
 
     if token:
         env[GITHUB_TOKEN] = token
-    if arguments[:1] == ["mcp"]:
+    if arguments[:1] in (["mcp"], ["exec"], ["e"]):
         command = [binary, *options, *arguments]
     elif arguments[:1] == ["review"]:
         # Native review uses the non-interactive in-process app server. Its
