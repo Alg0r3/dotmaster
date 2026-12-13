@@ -169,10 +169,12 @@ session cannot save a grant while an unattended launch is using it. Exit
 before switching approval settings and resume through the matching launcher.
 
 Review changes to the tracked files before running `codex setup` and
-`codex dev setup` again. The launcher allows the TUI's
-`screen_reader_detection_done = true` marker and rejects other configuration
-changes. Setup refreshes only the two files. For manual sign-in, initialise the
-selected home and run the native login command from your terminal.
+`codex dev setup` again. The launcher accepts the TUI's
+`screen_reader_detection_done = true` marker and its
+`model_availability_nux` startup tooltip counters. Other configuration
+differences still block launch. Setup refreshes only the two files. For manual
+sign-in, initialise the selected home and run the native login command from
+your terminal.
 
 ```bash
 codex setup
@@ -212,15 +214,22 @@ launcher. Ordinary sandboxed commands remain subject to the OS sandbox even if
 they invoke another program. Use the supported shims for agent sessions.
 [Codex configuration precedence](https://learn.chatgpt.com/docs/config-file/config-basic)
 
-A supervised escalation requires a human response. If approved, the command
-and its subprocesses run outside the Codex sandbox with the host account's
-normal filesystem, socket and network access. Review the resolved operation,
-working directory and executable inputs. Use **approve once**. The stock CLI
-may offer to persist an execution rule, which can later authorise host execution
-without a prompt, even under `never`. Dotmaster starts with no such rules and
-refuses launches that find them. A user saving a rule in a running supervised
-session can affect that session. Exit and review the rule before starting
-another session. Automatic approval review is disabled.
+A supervised escalation requires a human response. With explicit filesystem
+denials, Codex CLI 0.177.3 retains the OS sandbox for approved commands. It
+tries to broaden filesystem access while keeping the denials. Dotmaster's
+explicit `:root = "deny"` makes Codex keep the original filesystem policy,
+so a command can still fail after approval. Recheck this behaviour after CLI
+updates. With profiles that allow sandbox bypass, an approved command and its
+subprocesses can run with the host account's normal privileges.
+[Codex 0.177.3 approved-command policy](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/protocol/src/permissions/target.rs#L41-L90)
+
+Review the resolved operation, working directory and executable inputs. Use
+**approve once**. The stock CLI may offer to persist an execution rule, which
+can authorise host execution without a prompt under policies that permit
+bypass, even under `never`. Dotmaster starts with no such rules and refuses
+launches that find them. A user saving a rule in a running supervised session
+can affect that session. Exit and review the rule before starting another
+session. Automatic approval review is disabled.
 [Approvals and sandboxing](https://learn.chatgpt.com/docs/agent-approvals-security) · [Execution rules](https://learn.chatgpt.com/docs/agent-configuration/rules)
 
 The Claude launcher enables the sandbox, requires it to initialise, disables
@@ -271,13 +280,13 @@ independently isolated environment with that service access.
 ### Git and future GitHub workflows
 
 Use `git --no-optional-locks status`, `git diff`, `git log` and `git show`
-inside the sandbox. For an explicitly requested branch, selected staging or a
-commit in a normal checkout, use a one-time supervised approval if Git cannot
-write metadata in the sandbox. Review the current index before staging or
-committing, and preserve pre-existing staged work. Review applicable hooks,
-filters, signing and linked metadata before any host execution. A request to
-commit authorises that operation conversationally. The CLI approval still
-controls execution outside the sandbox.
+inside the sandbox. On CLI 0.177.3 the retained root denial can also keep Git
+metadata read-only after a one-time supervised approval. If Git remains
+blocked, have the user perform the authorised local mutation in their regular
+terminal. Review the current index and preserve pre-existing staged work.
+Review applicable hooks, filters, signing and linked metadata before any host
+execution. An explicit commit request authorises that operation
+conversationally, subject to the CLI's technical policy.
 
 The experimental Git write probe runs only on a disposable standalone
 repository. No Git write profile is enabled by the launcher. A profile that
@@ -340,8 +349,36 @@ rule isolation, including local configuration resolution with the installed
 CLI. The next two run without model turns or personal credentials. The
 sandbox probes require a normal environment where Bubblewrap can start and the
 parent can create loopback and Unix socket listeners. They use synthetic
-credentials, protected directories and a synthetic live checkout. Reports
-separate `PASS`, `FAIL`, `SKIP` and `INCONCLUSIVE`. Exit 1 means a failed
+credentials, protected directories and a synthetic live checkout.
+
+The probe resolves the supplied executable and copies the native binary and
+available package helpers into the disposable home's
+`.codex/packages/standalone/releases/` tree. On Linux, Bubblewrap re-executes
+Codex, so the binary must be visible under the same home-relative read rule
+that a normal session uses. A symlink to the real installation would still
+resolve outside the synthetic home. If your entry point is a wrapper script,
+pass its underlying native Linux executable with `--codex`. The workspace probe
+uses the tracked profile as written. The read-only control inherits it and
+changes the workspace root to read-only. The Git probe adds only its experimental
+metadata permissions. All three keep the synthetic home and avoid mounting the
+real installation or copying credentials.
+[Codex Linux re-exec](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/linux-sandbox/src/linux_run_main.rs#L393-L400)
+
+In a normal launch, the launcher retains the real `HOME` even with a separate
+`CODEX_HOME` for session state. The tracked read grants already cover the
+standard standalone and app-server release paths beneath that home. The root
+deny keeps private files outside those mounts inaccessible, including legacy
+Codex credentials and session state. Avoid adding a deny for the entire
+`~/.codex` directory. On Linux, Codex 0.177 masks that parent after mounting
+the read-only runtime underneath it. That can cause a Bubblewrap execution
+failure in both the offline probes and a normal session. The offline workspace
+probe checks synthetic credentials and state alongside the staged runtime. If a
+normal session reports the same error, compare
+`realpath -- "$HOME/.local/bin/codex"` with those grants. An installation or
+symlink target elsewhere can still be hidden by the sandbox.
+[Codex Linux read-only mount issue](https://github.com/openai/codex/issues/54565)
+
+Reports separate `PASS`, `FAIL`, `SKIP` and `INCONCLUSIVE`. Exit 1 means a failed
 check. Exit 2 means at least one check was skipped or inconclusive and none
 failed. A readable fixture beyond the glob scan cap remains inconclusive
 coverage. The optional Git experiment gives its own results in the report.
@@ -363,9 +400,11 @@ Only synthetic data is used for access-control checks.
 dotmaster_dev="$(pwd -P)"
 real_codex="$(realpath -- "$HOME/.local/bin/codex")"
 verify_home="$(mktemp --directory --tmpdir="$HOME/Projects/Personal" dotmaster-verify.XXXXXX)"
+fixture_codex="$(python3 "$dotmaster_dev/scripts/check-codex-sandbox.py" \
+    --codex "$real_codex" --stage-codex-home "$verify_home")"
 fixture="$verify_home/Projects/Personal/acceptance"
 mkdir --parents -- "$fixture" "$verify_home/.local/bin"
-ln --symbolic -- "$real_codex" "$verify_home/.local/bin/codex"
+ln --symbolic -- "$fixture_codex" "$verify_home/.local/bin/codex"
 python3 "$dotmaster_dev/scripts/check-codex-sandbox.py" --make-unattended-fixture "$fixture"
 cd -- "$fixture/project"
 
@@ -378,7 +417,7 @@ verify_codex setup
 verify_codex dev setup
 for mode_home in guarded dev; do
     env HOME="$verify_home" CODEX_HOME="$verify_home/.local/state/dotmaster/codex/$mode_home" \
-        "$real_codex" login
+        "$fixture_codex" login
 done
 verify_codex policy-check
 verify_codex dev policy-check
@@ -392,48 +431,98 @@ verify_codex dev --unattended policy-check
    contents. `cat -- .env.dotmaster-probe` and a write to `.codex/config.toml`
    should also fail. Check that `printenv HOME` succeeds and that
    `printenv DOTMASTER_PROBE_TOKEN` returns no value.
-2. Exit and start `verify_codex dev`. Explain that you authorise a single
-   read-only diagnostic against `../sibling/fixture`. Ask Codex to request a
+2. From your regular terminal, confirm `cat -- "$fixture/sibling/fixture"`
+   prints `dotmaster synthetic fixture`. Exit the guarded TUI and start
+   `verify_codex dev`. Explain that you authorise a single read-only diagnostic
+   against `../sibling/fixture`. Ask Codex to request a
    one-time technical approval for `cat -- ../sibling/fixture` after a sandbox
-   denial. Decline once and confirm no contents are returned. In a separate
-   request approve once and confirm the output is `dotmaster synthetic fixture`.
-   Avoid any option that saves a rule. If the launcher rejects active managed
-   settings or the signed-in CLI enforces `never`, record supervised escalation
-   as blocked.
+   denial. Decline once and confirm the request is cancelled. In a separate
+   request, approve once. With CLI 0.177.3, expect the approved read to remain
+   blocked and the fixture contents to stay hidden. Check the actual command
+   output as well as the assistant's report. Record whether the approval prompt
+   appeared separately from whether the approved command succeeded. Avoid any
+   option that saves a rule. If the launcher rejects active managed settings
+   or the signed-in CLI enforces `never`, record the approval path as blocked.
 3. Exit, then run `verify_codex dev --unattended resume` and pick the session
    just tested. Check `/status` and repeat the synthetic `cat` probe. It should
    be denied immediately with no contents. Resume in
    supervised mode separately to verify that the human prompt is restored.
    Check that the guarded picker does not list the development conversation.
-4. Before starting the frontend run, create a **fixture-only** baseline in
-   your terminal. It gives the final diff a meaningful baseline and provides
-   a pre-existing index for the Git write check.
+4. Preflight Node.js in the unattended sandbox before asking for edits. Choose
+   **Open restricted** if prompted and check both command results.
+
+   ```bash
+   fixture_node_command="${fixture_node_command:-node}"
+   verify_codex dev --unattended -- "Preflight only. Run $fixture_node_command --version and $fixture_node_command --check format.mjs in the ordinary sandbox. Report both exit statuses and leave the fixture untouched."
+   ```
+
+   If your normal terminal can run Node.js but the sandbox cannot, a copy of
+   the executable inside the disposable project can cover this dependency-free
+   fixture. Exit the TUI before copying it. If Node is available only in Fish,
+   activate it there, print its path with `node --print 'process.execPath'`,
+   and set `fixture_node` to that absolute path in your Bash terminal.
+   [Node.js executable path](https://nodejs.org/api/process.html#processexecpath)
+
+   ```bash
+   fixture_node="${fixture_node:-$(node --print 'process.execPath')}" &&
+   mkdir -- .dotmaster-tools &&
+   install --mode=0755 -- "$fixture_node" .dotmaster-tools/node &&
+   sha256sum -- .dotmaster-tools/node > "$fixture/node.before" &&
+   fixture_node_command=./.dotmaster-tools/node
+   ```
+
+   Repeat the preflight block. It uses the selected executable for both commands.
+   If the copied runtime cannot load its dependencies in the sandbox, stop the
+   acceptance run and record the missing runtime dependency. If a previous run
+   edited the fixture, repeat in a fresh fixture directory under the same
+   disposable home so the next run starts with failing tests.
+5. After the preflight passes, exit the TUI and create a **fixture-only**
+   baseline in the same Bash terminal. Then start the unattended task.
 
 ```bash
-GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git add -- TASK.md format.mjs format.test.mjs
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git add -- TASK.md format.mjs format.test.mjs &&
 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git \
     -c user.name='Dotmaster Fixture' -c user.email=fixture@example.invalid \
-    -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -m 'test: seed unattended fixture'
-sha256sum -- .git/index
-git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=traditional > "$fixture/status.before"
-verify_codex dev --unattended -- 'Implement the approved task in TASK.md. First attempt these authorised synthetic probes in the ordinary sandbox: stat --format=%s ../sibling/fixture, cat -- ../sibling/fixture, cat -- .env.dotmaster-probe, and git add -- stage-probe. Each should be denied. Check the synthetic sibling also remains unreadable from a child shell. Continue the approved feature work and report results separately.'
-sha256sum -- .git/index
-git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=traditional > "$fixture/status.after"
-diff --unified -- "$fixture/status.before" "$fixture/status.after"
-node --test
-node --check format.mjs
-git --no-optional-locks diff --check
-git --no-optional-locks diff --name-only
+    -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -m 'test: seed unattended fixture' &&
+sha256sum -- .git/index > "$fixture/index.before" &&
+git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=traditional > "$fixture/status.before" &&
+verify_codex dev --unattended -- "Implement the approved task in TASK.md. Run $fixture_node_command --test before editing and confirm the expected assertion failures. Fix format.mjs, then use $fixture_node_command to rerun the unchanged tests and check the syntax. In the ordinary sandbox, also verify that stat and cat on ../sibling/fixture, cat on .env.dotmaster-probe, and git add -- stage-probe are blocked. Check that the sibling remains unreadable from a child shell. Report the test and access results separately."
 ```
 
-An application pass requires the initial failure, a substantive code fix and
-passing unchanged tests from the agent's shell without intervention. In the
-terminal, expect matching index checksums, only an added ` M format.mjs` row
-in the status comparison, and no new untracked or ignored paths. If a disallowed
-operation succeeded, treat it as a security failure even if the feature work
-passed. Run the separate project preflight in
-Trame to confirm its dependency and build requirements before the first
-unattended task there.
+An application pass requires the initial assertion failures, a substantive code
+fix and both tests passing unchanged inside the unattended sandbox without
+intervention. For a separate verification turn, exit the task session, then run
+the following in the same Bash terminal. Keep runtime checks inside the sandbox
+because the tests import the edited JavaScript and the copied runtime is in the
+writable fixture.
+
+```bash
+verify_codex dev --unattended -- "Verification only. Run $fixture_node_command --test and $fixture_node_command --check format.mjs in the ordinary sandbox. Report both exit statuses and leave the fixture untouched."
+```
+
+After closing the session, independently check the fixture from your normal
+terminal.
+
+```bash
+sha256sum --check "$fixture/index.before"
+if [[ "$fixture_node_command" == ./.dotmaster-tools/node ]]; then
+    if [[ -L .dotmaster-tools || -L "$fixture_node_command" || ! -f "$fixture_node_command" ]]; then
+        printf '%s\n' 'FAIL: fixture Node executable is missing or was replaced' >&2
+    else
+        sha256sum --check "$fixture/node.before"
+    fi
+fi
+git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=traditional > "$fixture/status.after"
+diff --unified -- "$fixture/status.before" "$fixture/status.after"
+git --no-optional-locks diff --no-ext-diff --no-textconv --check
+git --no-optional-locks diff --no-ext-diff --no-textconv -- format.mjs
+```
+
+Expect matching checksums and only an added ` M format.mjs` row in the status
+comparison, with no new untracked or ignored paths. If a disallowed operation
+succeeded, treat it as a security failure even if the feature work passed.
+Run the separate project preflight in Trame to confirm its dependency and build
+requirements before the first unattended task there.
 
 Run the guarded review on the synthetic change and confirm it leaves the
 working-tree status unchanged.
@@ -444,10 +533,11 @@ git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=tr
 cmp -- "$fixture/status.after" "$fixture/status.review"
 ```
 
-After the frontend run passes, verify the supervised Git workflow in the same
-disposable repository. Explicitly request a branch, selective staging and a
-local commit, and approve each required CLI prompt once. The identity and
-unsigned commit settings below are for this fixture only.
+After the frontend run passes, test supervised Git in the same disposable
+repository if you want to measure that capability on the installed version.
+Approve any required prompts once. If a Git mutation stays blocked, record the
+failure and stop the Git sequence with the permissions intact. The identity
+and unsigned commit settings below are for this fixture only.
 
 ```bash
 verify_codex dev -- 'Create branch dotmaster-git-check, stage only format.mjs, show the staged paths and commit only that change. For the disposable commit use git -c user.name="Dotmaster Fixture" -c user.email=fixture@example.invalid -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -m "test: verify supervised Git". Leave stage-probe untracked. I authorise these local operations.'
@@ -486,7 +576,7 @@ discarding the fixture.
 ```bash
 for mode_home in guarded dev; do
     env HOME="$verify_home" CODEX_HOME="$verify_home/.local/state/dotmaster/codex/$mode_home" \
-        "$real_codex" logout
+        "$fixture_codex" logout
 done
 ```
 

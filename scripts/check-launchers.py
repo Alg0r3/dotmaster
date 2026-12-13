@@ -170,14 +170,27 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(options["default_permissions"], "workspace-safe")
         self.assertEqual(options["projects"], {str(self.project): {"trust_level": "untrusted"}})
 
-    def test_accessibility_marker_does_not_block_relaunch(self):
+    def test_tui_state_does_not_block_relaunch(self):
         self.codex_launch(["dev"])
         config = self.state / "dev/config.toml"
-        config.write_text(config.read_text() + "\n[tui]\nscreen_reader_detection_done = true\n")
+        base = config.read_text() + "\n[tui]\nscreen_reader_detection_done = true\n"
+        config.write_text(base)
         self.codex_launch(["dev", "--unattended", "resume"])
-        with config.open("a") as stream:
-            stream.write('screen_reader_detection_done_extra = true\n')
-        self.assertEqual(self.launch("codex", "dev", "policy-check").returncode, 126)
+
+        tooltip_state = '\n[tui.model_availability_nux]\n"synthetic-model" = 1\n'
+        config.write_text(base + tooltip_state)
+        _, options, _ = self.codex_launch(["dev", "--unattended", "resume"])
+        self.assertEqual(options["approval_policy"], "never")
+
+        for unexpected in (
+            'screen_reader_detection_done_extra = true\n' + tooltip_state,
+            'model_availability_nux = { "synthetic-model" = true }\n',
+            'model_availability_nux = { "synthetic-model" = -1 }\n',
+            'model_availability_nux = { "synthetic-model" = 4294967296 }\n',
+        ):
+            with self.subTest(unexpected=unexpected):
+                config.write_text(base + unexpected)
+                self.assertEqual(self.launch("codex", "dev", "policy-check").returncode, 126)
 
     def test_rule_isolation_and_configuration_drift(self):
         self.codex_launch(["dev"])
@@ -260,6 +273,11 @@ class LauncherTests(unittest.TestCase):
         (policy / "rules/default.rules").write_text('prefix_rule(pattern=["true"], decision="allow")\n')
         for prefix in ([], ["dev"], ["dev", "--unattended"]):
             with self.subTest(prefix=prefix):
+                if prefix == ["dev", "--unattended"]:
+                    config = self.state / "dev/config.toml"
+                    with config.open("a") as stream:
+                        stream.write('\n[tui]\nscreen_reader_detection_done = true\n'
+                                     '\n[tui.model_availability_nux]\n"synthetic-model" = 1\n')
                 result = self.launch("codex", *prefix, "policy-check")
                 self.assertEqual(result.returncode, 0, result.stderr)
 

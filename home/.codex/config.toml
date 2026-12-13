@@ -41,7 +41,8 @@ glob_scan_max_depth = 12
 ":minimal" = "read"
 "~/Projects/Personal/dotmaster" = "deny"
 "~/.local/state/dotmaster/codex" = "deny"
-"~/.codex" = "deny"
+# The root deny already hides private Codex state. Masking ~/.codex itself
+# also hides its read-only runtime mounts on Linux (openai/codex#54565).
 "~/.codex/packages/standalone" = "read"
 "~/.codex/packages/app-server-daemon/releases" = "read"
 "/run/docker.sock" = "deny"

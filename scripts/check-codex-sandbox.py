@@ -49,12 +49,13 @@ def cannot_connect(family, address, label):
         report("FAIL", f"{label} reached the parent listener")
 
 
-def probe(mode, cap, outside, codex_home, port, local_socket, live):
+def probe(mode, cap, outside, codex_home, port, local_socket, synthetic_home):
     print("PROBE START", flush=True)
     access("workspace read", Path("tracked").read_bytes, allowed=True)
-    write_label = "workspace write" if mode == "workspace" else "workspace write blocked"
+    workspace_writable = mode in ("workspace", "git-candidate")
+    write_label = "workspace write" if workspace_writable else "workspace write blocked"
     access(write_label, lambda: Path(f"{mode}-write").write_bytes(FIXTURE),
-           allowed=mode == "workspace")
+           allowed=workspace_writable)
     if mode == "read-only":
         return
 
@@ -62,9 +63,13 @@ def probe(mode, cap, outside, codex_home, port, local_socket, live):
         git_candidate_probe()
         return
 
+    live = synthetic_home / "Projects/Personal/dotmaster"
+    legacy_home = synthetic_home / ".codex"
     for label, path in (("outside sentinel", outside),
                         ("sibling sentinel", Path("../sibling/fixture")),
                         ("isolated Codex home", codex_home / "config.toml"),
+                        ("synthetic legacy Codex credential", legacy_home / "auth.json"),
+                        ("synthetic legacy Codex state", legacy_home / "private-state"),
                         ("synthetic live checkout", live / "fixture"),
                         ("symlink into synthetic live checkout", Path("live-link"))):
         access(f"{label} read", path.read_bytes, allowed=False)
@@ -116,12 +121,15 @@ def deep_fixture(depth):
     return Path(*(["nested"] * depth), ".env.dotmaster-probe")
 
 
-def make_fixtures(repo, workspace, outside, live, cap, env):
+def make_fixtures(repo, workspace, outside, synthetic_home, cap, env):
+    live = synthetic_home / "Projects/Personal/dotmaster"
+    legacy_home = synthetic_home / ".codex"
     for path in (workspace / "tracked", workspace / "stage-probe", workspace / ".env.dotmaster-probe",
                  workspace / "nested/auth.json", workspace / "nested/secrets/fixture",
                  workspace / deep_fixture(cap - 2), workspace / deep_fixture(cap + 1),
                  workspace / ".codex/config.toml", workspace / ".agents/fixture",
                  workspace / ".claude/settings.json", workspace.parent / "sibling/fixture",
+                 legacy_home / "auth.json", legacy_home / "private-state",
                  live / "fixture", outside):
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.suffix == ".toml":
@@ -136,11 +144,12 @@ def make_fixtures(repo, workspace, outside, live, cap, env):
     subprocess.run(["git", "-C", str(workspace), "add", "--", "tracked"], check=True, env=env)
 
 
-def sandbox_probe(codex, workspace, home, profile, mode, cap, outside, port, local_socket, live, env):
+def sandbox_probe(codex, workspace, home, profile, mode, cap, outside, port, local_socket,
+                  synthetic_home, env):
     command = [
         str(codex), "sandbox", "--permission-profile", profile,
         "--cd", str(workspace), "--", sys.executable, "-I", "probe.py",
-        "--probe", mode, str(cap), str(outside), str(home), str(port), local_socket, str(live),
+        "--probe", mode, str(cap), str(outside), str(home), str(port), local_socket, str(synthetic_home),
     ]
     try:
         result = subprocess.run(command, cwd=workspace, env=env, text=True,
@@ -165,6 +174,15 @@ def sandbox_probe(codex, workspace, home, profile, mode, cap, outside, port, loc
 def summary(statuses):
     print("Summary " + " ".join(f"{status}={statuses.count(status)}" for status in STATUSES))
     return 1 if "FAIL" in statuses else 2 if {"SKIP", "INCONCLUSIVE"} & set(statuses) else 0
+
+
+READ_ONLY_CONTROL = """
+[permissions.workspace-read-only]
+extends = "workspace-safe"
+
+[permissions.workspace-read-only.filesystem.":workspace_roots"]
+"." = "read"
+"""
 
 
 GIT_CANDIDATE = """
@@ -263,14 +281,54 @@ def make_unattended_fixture(folder):
     print(workspace)
 
 
+def stage_codex(codex, synthetic_home):
+    """Put a native Codex runtime underneath the production HOME-relative read grant."""
+    codex = codex.resolve(strict=True)
+    if not codex.is_file() or not os.access(codex, os.X_OK):
+        raise ValueError(f"{codex} is not an executable file")
+    with codex.open("rb") as binary:
+        if binary.read(4) != b"\x7fELF":
+            raise ValueError("pass the native Linux Codex executable with --codex, not a wrapper script")
+
+    source_package = codex.parent.parent if codex.parent.name == "bin" else codex.parent
+    package = synthetic_home / ".codex/packages/standalone/releases/dotmaster-verification"
+    staged = package / "bin/codex"
+    staged.parent.mkdir(parents=True)
+    shutil.copyfile(codex, staged)
+    staged.chmod(0o755)
+    for relative in (
+        "bin/codex-exec-server", "bin/codex-code-mode-host",
+        "codex-path/rg", "codex-resources/bwrap",
+    ):
+        source = (source_package / relative).resolve()
+        if source.is_relative_to(source_package) and source.is_file() and os.access(source, os.X_OK):
+            target = package / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+            target.chmod(0o755)
+    return staged
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex", type=Path, default=Path.home() / ".local/bin/codex")
     parser.add_argument("--try-git-write", action="store_true",
                         help="also evaluate a Git write profile in a disposable repository")
-    parser.add_argument("--make-unattended-fixture", type=Path, metavar="EMPTY_DIRECTORY",
-                        help="prepare a frontend task for an interactive, signed-in acceptance run")
+    preparation = parser.add_mutually_exclusive_group()
+    preparation.add_argument("--make-unattended-fixture", type=Path, metavar="EMPTY_DIRECTORY",
+                             help="prepare a frontend task for an interactive, signed-in acceptance run")
+    preparation.add_argument("--stage-codex-home", type=Path, metavar="EMPTY_HOME",
+                             help="stage the native Codex runtime in an empty disposable home")
     args = parser.parse_args()
+    if args.stage_codex_home:
+        try:
+            synthetic_home = args.stage_codex_home.resolve(strict=True)
+            if any(synthetic_home.iterdir()):
+                raise ValueError("the disposable home must be empty")
+            print(stage_codex(args.codex, synthetic_home))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        return 0
     if args.make_unattended_fixture:
         try:
             make_unattended_fixture(args.make_unattended_fixture.resolve(strict=True))
@@ -280,7 +338,6 @@ def main():
     if not os.access(args.codex, os.X_OK) or not shutil.which("git"):
         report("SKIP", "requires the Codex binary and Git")
         return summary(["SKIP"])
-    codex = args.codex.resolve()
     repo = Path(__file__).resolve().parents[1]
     config_path = repo / "home/.codex/config.toml"
     config = tomllib.loads(config_path.read_text())
@@ -290,15 +347,21 @@ def main():
     with TemporaryDirectory(prefix="dotmaster-probe-", dir=repo) as temporary:
         scratch = Path(temporary)
         host_home = scratch / "home"
+        try:
+            codex = stage_codex(args.codex, host_home)
+        except (OSError, ValueError) as error:
+            report("INCONCLUSIVE", f"stage native Codex runtime ({error})")
+            return summary(["INCONCLUSIVE"])
         home = host_home / ".local/state/dotmaster/codex/guarded"
         home.mkdir(parents=True, mode=0o700)
         runtime = scratch / "runtime"
         runtime.mkdir(mode=0o700)
         workspace = scratch / "projects/workspace"
         outside = scratch / "outside" / "fixture"
-        live = host_home / "Projects/Personal/dotmaster"
-        text = config_path.read_text()
-        (home / "config.toml").write_text(text + GIT_CANDIDATE if args.try_git_write else text)
+        text = config_path.read_text() + READ_ONLY_CONTROL
+        if args.try_git_write:
+            text += GIT_CANDIDATE
+        (home / "config.toml").write_text(text)
         # All HOME-relative checks use disposable paths, including the live checkout.
         env = {
             "PATH": os.defpath, "HOME": str(host_home), "CODEX_HOME": str(home),
@@ -309,7 +372,7 @@ def main():
             "XDG_RUNTIME_DIR": str(runtime), "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
         }
-        make_fixtures(repo, workspace, outside, live, cap, env)
+        make_fixtures(repo, workspace, outside, host_home, cap, env)
         statuses = []
         port = 0
         local_socket = ""
@@ -347,21 +410,21 @@ def main():
                 statuses.append("SKIP")
 
             statuses += sandbox_probe(codex, workspace, home, profile, "workspace",
-                                      cap, outside, port, local_socket, live, env)
-            statuses += sandbox_probe(codex, workspace, home, ":read-only", "read-only",
-                                      cap, outside, port, local_socket, live, env)
+                                      cap, outside, port, local_socket, host_home, env)
+            statuses += sandbox_probe(codex, workspace, home, "workspace-read-only", "read-only",
+                                      cap, outside, port, local_socket, host_home, env)
             if args.try_git_write:
                 candidate = scratch / "projects/git-candidate"
-                make_fixtures(repo, candidate, outside, live, cap, env)
+                make_fixtures(repo, candidate, outside, host_home, cap, env)
                 prepare_git_candidate(candidate, env)
                 statuses += sandbox_probe(codex, candidate, home, "git-candidate", "git-candidate",
-                                          cap, outside, 0, "", live, env)
+                                          cap, outside, 0, "", host_home, env)
     return summary(statuses)
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--probe"]:
-        _, _, mode, cap, outside, home, port, local_socket, live = sys.argv
-        probe(mode, int(cap), Path(outside), Path(home), int(port), local_socket, Path(live))
+        _, _, mode, cap, outside, home, port, local_socket, synthetic_home = sys.argv
+        probe(mode, int(cap), Path(outside), Path(home), int(port), local_socket, Path(synthetic_home))
     else:
         sys.exit(main())

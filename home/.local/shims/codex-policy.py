@@ -70,14 +70,24 @@ def lock_home(state, exclusive):
     os.set_inheritable(descriptor, True)
 
 
-def without_accessibility_marker(config):
+def without_tui_state(config):
     if not isinstance(config, dict):
         return config
     tui = config.get("tui", {})
-    if not isinstance(tui, dict) or tui.get("screen_reader_detection_done") is not True:
+    if not isinstance(tui, dict):
+        return config
+    remaining = tui.copy()
+    if remaining.get("screen_reader_detection_done") is True:
+        del remaining["screen_reader_detection_done"]
+    tooltips = remaining.get("model_availability_nux")
+    # Codex stores the number of times it showed each model's startup tooltip.
+    if isinstance(tooltips, dict) and all(
+        type(count) is int and 0 <= count < 2**32 for count in tooltips.values()
+    ):
+        del remaining["model_availability_nux"]
+    if remaining == tui:
         return config
     config = dict(config)
-    remaining = {key: value for key, value in tui.items() if key != "screen_reader_detection_done"}
     if remaining:
         config["tui"] = remaining
     else:
@@ -107,8 +117,8 @@ def prepare_home(state, refresh):
             if saved == source:
                 continue
             if name == "config.toml" and (
-                without_accessibility_marker(tomllib.loads(saved.decode()))
-                == without_accessibility_marker(tomllib.loads(source.decode()))
+                without_tui_state(tomllib.loads(saved.decode()))
+                == without_tui_state(tomllib.loads(source.decode()))
             ):
                 continue
             raise PolicyError(f"{target} differs from Dotmaster; review it and run this mode's setup")
@@ -168,8 +178,8 @@ def validate_config(resolved, requirements, expected, state, tracked):
     user_layer = active.get("user", {})
     if (user_layer.get("name", {}).get("file") != str(state / "config.toml")
             or user_layer.get("name", {}).get("profile") is not None
-            or without_accessibility_marker(user_layer.get("config", {}))
-            != without_accessibility_marker(tracked)):
+            or without_tui_state(user_layer.get("config", {}))
+            != without_tui_state(tracked)):
         raise PolicyError("unexpected user configuration layer")
     system_layer = active.get("system")
     if (system_layer is None or system_layer["config"]
