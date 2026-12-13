@@ -131,7 +131,7 @@ carefully, especially those that can access the host Docker daemon.
 After updating the dotfiles, close active sessions and
 [refresh the managed homes you use](docs/agents.md#codex-setup-and-state).
 
-- [Terminal clipboard](tmux/README.md#clipboard) covers copying text and pasting screenshots.
+- [Codex terminal input](docs/agents.md#terminal-input-and-screenshots) covers copying text and pasting screenshots.
 - [Agent launchers](docs/agents.md) covers setup, sign-in, permissions and examples.
 - [GitHub MCP](docs/github-mcp.md) covers Fedora keyring setup and the shared `$github-issue` and `$pull-request` skills.
 - [Fedora verification](docs/verification.md) covers launcher tests, sandbox checks, deployment and rollback.

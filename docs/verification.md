@@ -32,8 +32,27 @@ After [refreshing the managed home](agents.md#codex-setup-and-state), start
 `codex dev` in a fresh tmux pane. Select a line and then a multiline block
 in Codex. Paste each into an editor and compare the contents. Copy a
 non-sensitive screenshot, press **Ctrl+V** in Codex and confirm the preview
-appears. Remove the attachment without submitting. See
-[tmux clipboard troubleshooting](../tmux/README.md#clipboard) if either fails.
+appears. Remove the attachment without submitting.
+
+If copying text fails, run `tmux show-options -s set-clipboard` in a tmux
+pane. To enable [clipboard forwarding](../tmux/README.md#clipboard) on the
+running server, press **Ctrl+A**, then **:**, enter `set -s set-clipboard on`
+and press **Enter**. This setting affects text copying. Screenshot paste
+uses the Codex client's display connection.
+
+If image paste reports an unreachable X11 server, run these checks in a
+regular tmux pane in the same desktop session if `xprop` is installed.
+
+```sh
+xprop -root >/dev/null
+env -u XAUTHORITY xprop -root >/dev/null
+```
+
+If only the second command fails, this display needs the authority path.
+Close the affected Codex sessions, [refresh the managed configuration](agents.md#codex-setup-and-state)
+and relaunch from the pane where the first command succeeded. If both
+fail, check the desktop connection from a fresh terminal first. Keep
+display authentication enabled and the authority file private.
 
 ### Offline sandbox probes
 
@@ -313,8 +332,7 @@ paths before applying the existing `make install` workflow. Close managed sessio
 then switch to an eligible project directory. Follow the
 [setup and policy checks](agents.md#codex-setup-and-state) for each managed
 home you use. Plain `codex` reads its native configuration directly.
-Apply the [clipboard setting](../tmux/README.md#clipboard) to existing
-tmux servers and repeat the clipboard checks.
+Repeat the [clipboard checks](#clipboard-checks) on existing tmux servers.
 
 To roll back, restore the previous reviewed version in the human-maintained
 checkout, preview Stow's changes there and reapply that version. Confirm the

@@ -134,11 +134,15 @@ In the Codex prompt, use **Ctrl+J** for a newline and **Enter** to submit.
 Use **Ctrl+V** to attach an image from the clipboard. Review the attachment
 before sending it.
 
+To copy text from Codex, drag over it. If the clipboard stays unchanged,
+hold **Shift** while dragging and press **Ctrl+Shift+C** to copy through
+WezTerm.
+
 For X11 and XWayland, the managed host launcher forwards `XAUTHORITY` when
 set so the client can authenticate to the display. Both managed templates
 exclude that variable from agent shells. This filters the environment only.
 It does not guarantee that the authority file is inaccessible. See the
-[clipboard checks](../tmux/README.md#clipboard) for troubleshooting.
+[clipboard checks](verification.md#clipboard-checks) for troubleshooting.
 
 ## Preparing a legacy unattended frontend task
 
