@@ -20,6 +20,7 @@
 - Inspect the working tree and index before changing them. Preserve existing user changes and staged work. Stage only authorised changes. Use Conventional Commits, including `docs:` for documentation-only commits.
 - Get explicit authorisation before committing, pushing, merging or performing destructive Git operations. An explicit request for the operation is sufficient conversational authorisation. Follow any separate technical approval requirement.
 - Assist with issues and pull requests when requested and suitable tooling is available. Keep project management focused on concrete deliverables.
+- Unless the repository specifies otherwise, write pull request titles as Conventional Commits and descriptions as squash commit bodies. Explain the motivation and significant changes. Keep temporary review notes and test logs in comments or CI.
 
 ## Security and commands
 
