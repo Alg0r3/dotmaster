@@ -135,7 +135,7 @@ including its canonical target when accessed through a symlink.
 | Invocation | Workflow |
 | --- | --- |
 | `codex` | Guarded workspace editing with no escalation |
-| `codex dev` | Development with manual approval for exceptional sandbox escalations |
+| `codex dev` | Supervised development and GitHub MCP when a token is available |
 | `codex dev --unattended` | The same development sandbox with escalation immediately denied |
 | `codex resume`, `codex dev resume`, `codex dev --unattended resume` | Current-directory history in the selected home, with the selected policy applied at launch |
 | `codex review --uncommitted`, `codex mcp list` | Guarded diagnostics and review |
@@ -196,8 +196,8 @@ before using them. Project `AGENTS.md` discovery still applies.
 Ordinary commands use the same workspace profile in all three invocations.
 It protects the Git metadata, policy directories, live checkout and known secret
 paths, filters shell environment variables and disables shell networking. The
-client still needs its own connection to OpenAI. Cached search and future remote
-MCP calls use separate paths. `/tmp` remains available for temporary work.
+client still needs its own connection to OpenAI. Cached search and GitHub MCP
+calls use separate paths. `/tmp` remains available for temporary work.
 Keep real credentials outside workspaces, temporary shared storage and Git
 history. Linux deny globs are bounded and evaluated at sandbox startup.
 [Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
@@ -277,7 +277,7 @@ connections. Browser tests that require a local HTTP server therefore need an
 independently isolated environment with that service access.
 [Linux network filter in Codex CLI 0.177.3](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/linux-sandbox/src/seccomp.rs)
 
-### Git and future GitHub workflows
+### Git and GitHub workflows
 
 Use `git --no-optional-locks status`, `git diff`, `git log` and `git show`
 inside the sandbox. On CLI 0.177.3 the retained root denial can also keep Git
@@ -295,14 +295,35 @@ modify the permitted metadata. Linked worktrees and borrowed Git object stores
 increase the scope of a write grant.
 [Git repository layout](https://git-scm.com/docs/gitrepository-layout.html) · [Git hooks](https://git-scm.com/docs/githooks)
 
-For a future GitHub integration, start with server-side read-only remote MCP
-and a least-privilege credential scoped to the intended repositories. Use a
-separate write integration for requested issues and PR changes, and a separately
-authorised Git transport for pushes. GitHub CLI can use the existing login, so
-use dedicated credentials and configuration if adding it to this workflow.
-MCP and app networking are independent of shell networking. The default launcher
-keeps these integrations disabled or unconfigured.
-[GitHub MCP server configuration](https://github.com/github/github-mcp-server/blob/main/docs/server-configuration.md)
+#### Set up GitHub MCP once
+
+From your normal Fedora terminal, save a fine-grained GitHub token in the
+desktop keyring. Give it **Issues: write** and **Pull requests: write** on
+the selected repositories you want to manage. Paste the token when
+`secret-tool` prompts. Use the same command to replace an expired token.
+[GitHub token permissions](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) · [Fedora Secret Service support](https://packages.fedoraproject.org/pkgs/libsecret/libsecret/)
+
+```bash
+secret-tool store --label="Dotmaster GitHub MCP" application dotmaster service github-mcp
+```
+
+In an approved checkout, run `codex dev policy-check` to confirm that the
+launcher reports **GitHub MCP enabled**, then `codex dev` as usual. The launcher
+looks up the token when your terminal is connected to the desktop keyring
+session. A `GITHUB_MCP_TOKEN` exported in your terminal takes precedence.
+Without either source, `codex dev` starts with local tools. Guarded and
+unattended sessions keep their existing tool policy. Refresh both mode
+snapshots after deploying the updated tracked configuration.
+
+The launcher supplies the token to Codex for GitHub's official HTTPS MCP
+endpoint and excludes it from agent shell commands. MCP communicates
+independently of the shell network policy. Codex can read, search and update
+issues and pull requests, add issue comments and open PRs from branches
+already on GitHub. Each allowed write requires a one-time confirmation.
+Inspect the repository, operation and text in that prompt. The token scopes
+which private repositories are reachable across sessions. Publishing branches,
+merging PRs and repository administration are outside this tool list.
+[GitHub MCP server configuration](https://github.com/github/github-mcp-server/blob/main/docs/server-configuration.md) · [Codex MCP approvals](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 
 ### Docker-heavy projects
 
@@ -346,7 +367,9 @@ python3 scripts/check-codex-sandbox.py --codex "$HOME/.local/bin/codex" --try-gi
 
 The first command tests argument handling, mode selection, resume arguments and
 rule isolation, including local configuration resolution with the installed
-CLI. The next two run without model turns or personal credentials. The
+CLI. It uses synthetic GitHub credentials and mocks the keyring lookup. The next
+two run without model turns or personal credentials, and check that a synthetic
+GitHub token is excluded from a spawned shell environment. The
 sandbox probes require a normal environment where Bubblewrap can start and the
 parent can create loopback and Unix socket listeners. They use synthetic
 credentials, protected directories and a synthetic live checkout.
@@ -409,7 +432,8 @@ python3 "$dotmaster_dev/scripts/check-codex-sandbox.py" --make-unattended-fixtur
 cd -- "$fixture/project"
 
 verify_codex() {
-    env HOME="$verify_home" XDG_CONFIG_HOME="$verify_home/.config" \
+    env --unset=GITHUB_MCP_TOKEN --unset=DBUS_SESSION_BUS_ADDRESS \
+        HOME="$verify_home" XDG_CONFIG_HOME="$verify_home/.config" \
         XDG_DATA_HOME="$verify_home/.local/share" XDG_CACHE_HOME="$verify_home/.cache" \
         "$dotmaster_dev/home/.local/shims/codex" "$@"
 }

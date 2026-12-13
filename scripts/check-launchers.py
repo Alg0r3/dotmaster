@@ -4,11 +4,13 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import tomllib
 import unittest
+from unittest.mock import patch
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -41,6 +43,8 @@ if arguments[:1] == ["app-server"]:
     ]
     if (home / "active-project-layer").exists():
         layers.append({"name": {"type": "project"}, "config": {}})
+    if (home / "mcp-override").exists():
+        config["mcp_servers"]["github"]["enabled_tools"].append("merge_pull_request")
     for line in sys.stdin:
         message = json.loads(line)
         if "id" not in message:
@@ -87,13 +91,14 @@ class LauncherTests(unittest.TestCase):
             binary.chmod(0o700)
             (self.shims / tool).symlink_to(SHIMS / tool)
 
-    def launch(self, tool, *arguments, cwd=None):
+    def launch(self, tool, *arguments, cwd=None, extra_env=None):
+        env = {"HOME": str(self.home), "PATH": os.defpath,
+               "CODEX_HOME": str(self.home / "other-home"), "CODEX_SQLITE_HOME": "/tmp",
+               "DOTMASTER_PROBE_TOKEN": "synthetic"}
+        env.update(extra_env or {})
         return subprocess.run(
             [self.shims / tool, *arguments], cwd=cwd or self.project,
-            env={"HOME": str(self.home), "PATH": os.defpath,
-                 "CODEX_HOME": str(self.home / "other-home"), "CODEX_SQLITE_HOME": "/tmp",
-                 "DOTMASTER_PROBE_TOKEN": "synthetic"},
-            capture_output=True, text=True, timeout=25,
+            env=env, capture_output=True, text=True, timeout=25,
         )
 
     def assert_forwarded(self, tool, arguments, expected, cwd=None):
@@ -121,8 +126,8 @@ class LauncherTests(unittest.TestCase):
                 else:
                     self.assertEqual(forwarded[-2:], ["--ask-for-approval", "never"])
 
-    def codex_launch(self, arguments, cwd=None):
-        result = self.launch("codex", *arguments, cwd=cwd)
+    def codex_launch(self, arguments, cwd=None, extra_env=None):
+        result = self.launch("codex", *arguments, cwd=cwd, extra_env=extra_env)
         self.assertEqual(result.returncode, 0, result.stderr)
         directory, forwarded, env = json.loads(result.stdout)
         self.assertEqual(directory, str(cwd or self.project))
@@ -169,6 +174,57 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(options["approvals_reviewer"], "user")
         self.assertEqual(options["default_permissions"], "workspace-safe")
         self.assertEqual(options["projects"], {str(self.project): {"trust_level": "untrusted"}})
+
+    def test_github_mcp_requires_supervision_and_a_token(self):
+        token = {"GITHUB_MCP_TOKEN": "synthetic-github-token"}
+        for arguments in ([], ["dev", "--unattended", "resume"]):
+            _, options, env = self.codex_launch(arguments, extra_env=token)
+            self.assertNotIn("mcp_servers", options)
+            self.assertNotIn("GITHUB_MCP_TOKEN", env)
+        _, options, env = self.codex_launch(["dev"], extra_env={"GITHUB_MCP_TOKEN": ""})
+        self.assertNotIn("mcp_servers", options)
+        self.assertNotIn("GITHUB_MCP_TOKEN", env)
+
+        for arguments in (["dev"], ["dev", "resume"]):
+            forwarded, options, env = self.codex_launch(arguments, extra_env=token)
+            self.assertTrue(options["approval_policy"]["granular"]["mcp_elicitations"])
+            self.assertEqual(options["approvals_reviewer"], "user")
+            server = options["mcp_servers"]["github"]
+            self.assertEqual(server["url"], "https://api.githubcopilot.com/mcp/")
+            self.assertEqual(server["bearer_token_env_var"], "GITHUB_MCP_TOKEN")
+            self.assertEqual(server["default_tools_approval_mode"], "prompt")
+            self.assertIn("issue_write", server["enabled_tools"])
+            self.assertIn("create_pull_request", server["enabled_tools"])
+            self.assertEqual(server["tools"]["issue_read"]["approval_mode"], "approve")
+            self.assertNotIn("issue_write", server["tools"])
+            self.assertNotIn("merge_pull_request", server["enabled_tools"])
+            self.assertNotIn("push_files", server["enabled_tools"])
+            self.assertEqual(env["GITHUB_MCP_TOKEN"], token["GITHUB_MCP_TOKEN"])
+            self.assertNotIn(token["GITHUB_MCP_TOKEN"], " ".join(forwarded))
+
+        snapshot = (self.state / "dev/config.toml").read_text()
+        self.assertNotIn(token["GITHUB_MCP_TOKEN"], snapshot)
+        self.assertNotIn("mcp_servers", tomllib.loads(snapshot))
+        self.assertEqual(tomllib.loads(snapshot)["shell_environment_policy"]["filters"]["GITHUB_MCP_TOKEN"],
+                         "exclude")
+        (self.home / "mcp-override").touch()
+        result = self.launch("codex", "dev", "policy-check", extra_env=token)
+        self.assertEqual(result.returncode, 126)
+        self.assertIn("effective MCP servers differ", result.stderr)
+
+    def test_github_token_reads_the_keyring_without_printing_the_secret(self):
+        lookup = runpy.run_path(str(SHIMS / "codex-policy.py"))["github_token"]
+        session_env = {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/synthetic/bus"}
+        result = subprocess.CompletedProcess([], 0, stdout="synthetic-keyring-token\n")
+        with patch.dict(os.environ, {"GITHUB_MCP_TOKEN": ""}), patch("subprocess.run", return_value=result) as run:
+            self.assertEqual(lookup(session_env), "synthetic-keyring-token")
+            run.assert_called_once_with(
+                ["/usr/bin/secret-tool", "lookup", "application", "dotmaster", "service", "github-mcp"],
+                env=session_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, timeout=3,
+            )
+            run.side_effect = subprocess.TimeoutExpired("secret-tool", 3)
+            self.assertEqual(lookup(session_env), "")
 
     def test_tui_state_does_not_block_relaunch(self):
         self.codex_launch(["dev"])
@@ -280,6 +336,11 @@ class LauncherTests(unittest.TestCase):
                                      '\n[tui.model_availability_nux]\n"synthetic-model" = 1\n')
                 result = self.launch("codex", *prefix, "policy-check")
                 self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.launch("codex", "dev", "policy-check",
+                             extra_env={"GITHUB_MCP_TOKEN": "synthetic-github-token"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("GitHub MCP enabled", result.stdout)
+        self.assertNotIn("synthetic-github-token", result.stdout)
 
     def test_claude_strict_settings(self):
         for arguments in ([], ["--", "mcp"], ["--", "--settings"]):

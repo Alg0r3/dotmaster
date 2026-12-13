@@ -20,6 +20,20 @@ SUPERVISED = {"granular": {
     "sandbox_approval": True, "rules": False, "mcp_elicitations": False,
     "request_permissions": False, "skill_approval": False,
 }}
+GITHUB_TOKEN = "GITHUB_MCP_TOKEN"
+GITHUB_MCP = (
+    'mcp_servers = { github = { url = "https://api.githubcopilot.com/mcp/", '
+    'environment_id = "local", enabled = true, '
+    'bearer_token_env_var = "GITHUB_MCP_TOKEN", default_tools_approval_mode = "prompt", '
+    'enabled_tools = ["issue_read", "list_issues", "search_issues", '
+    '"pull_request_read", "list_pull_requests", "search_pull_requests", '
+    '"issue_write", "add_issue_comment", "create_pull_request", "update_pull_request"], '
+    'tools = { issue_read = { approval_mode = "approve" }, '
+    'list_issues = { approval_mode = "approve" }, search_issues = { approval_mode = "approve" }, '
+    'pull_request_read = { approval_mode = "approve" }, '
+    'list_pull_requests = { approval_mode = "approve" }, '
+    'search_pull_requests = { approval_mode = "approve" } } } }'
+)
 CLIENT_ENV = {
     "PATH", "USER", "LOGNAME", "SHELL", "TERM", "COLORTERM", "LANG", "LANGUAGE",
     "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
@@ -124,6 +138,21 @@ def prepare_home(state, refresh):
             raise PolicyError(f"{target} differs from Dotmaster; review it and run this mode's setup")
 
 
+def github_token(env):
+    token = os.environ.get(GITHUB_TOKEN, "").strip()
+    if token or not env.get("DBUS_SESSION_BUS_ADDRESS"):
+        return token
+    try:
+        result = subprocess.run(
+            ["/usr/bin/secret-tool", "lookup", "application", "dotmaster", "service", "github-mcp"],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
 def inspect_config(binary, options, env, cwd):
     def timeout(*_args):
         raise TimeoutError("Codex configuration query timed out")
@@ -198,9 +227,10 @@ def validate_config(resolved, requirements, expected, state, tracked):
     if any(effective["features"].get(key) is not value
            for key, value in expected["features"].items()):
         raise PolicyError("effective feature settings differ from Dotmaster")
-    if any(effective.get(key) for key in ("sandbox_mode", "sandbox_workspace_write",
-                                          "mcp_servers", "plugins", "hooks")):
-        raise PolicyError("legacy sandbox settings or executable integrations are active")
+    if without_unset(effective.get("mcp_servers") or {}) != expected.get("mcp_servers", {}):
+        raise PolicyError("effective MCP servers differ from the requested policy")
+    if any(effective.get(key) for key in ("sandbox_mode", "sandbox_workspace_write", "plugins", "hooks")):
+        raise PolicyError("legacy sandbox settings, plugins or hooks are active")
 
 
 def without_unset(value):
@@ -231,18 +261,26 @@ def launch(binary, mode, arguments):
     lock_home(state, exclusive=refresh or mode == "supervised")
     prepare_home(state, refresh)
 
+    env = {key: value for key, value in os.environ.items()
+           if key in CLIENT_ENV or key.startswith("LC_")}
+    env.update(HOME=str(home), CODEX_HOME=str(state))
+    uses_github = mode == "supervised" and arguments not in (["setup"], ["--help"], ["--version"])
+    token = github_token(env) if uses_github else ""
+
     tracked = tomllib.loads((SOURCE / "config.toml").read_text())
     expected = deepcopy(tracked)
-    expected["approval_policy"] = SUPERVISED if mode == "supervised" else "never"
     expected["projects"] = {str(path): {"trust_level": "untrusted"} for path in {cwd, project}}
     project_settings = ", ".join(
         f'{json.dumps(path, ensure_ascii=False)} = {{ trust_level = "untrusted" }}'
         for path in sorted(expected["projects"])
     )
     approval = '"never"'
+    expected["approval_policy"] = "never"
     if mode == "supervised":
+        granular = SUPERVISED["granular"] | {"mcp_elicitations": bool(token)}
+        expected["approval_policy"] = {"granular": granular}
         categories = ", ".join(f"{key} = {str(value).lower()}"
-                               for key, value in SUPERVISED["granular"].items())
+                               for key, value in granular.items())
         approval = f"{{ granular = {{ {categories} }} }}"
     options = [
         "--config", f"projects = {{ {project_settings} }}",
@@ -254,16 +292,20 @@ def launch(binary, mode, arguments):
         expected["permissions"][PROFILE]["filesystem"][str(live)] = "deny"
         options.extend(["--config", f'permissions.{PROFILE}.filesystem = '
                         f'{{ {json.dumps(str(live), ensure_ascii=False)} = "deny" }}'])
+    if token:
+        options.extend(["--config", GITHUB_MCP])
+        expected.update(tomllib.loads(GITHUB_MCP))
 
-    env = {key: value for key, value in os.environ.items()
-           if key in CLIENT_ENV or key.startswith("LC_")}
-    env.update(HOME=str(home), CODEX_HOME=str(state))
     resolved, requirements = inspect_config(binary, options, env, cwd)
     validate_config(resolved, requirements, expected, state, tracked)
     if arguments in (["setup"], ["policy-check"]):
         print(f"Codex {mode}: {PROFILE}, {approval}, user reviewer, state at {state}")
+        if token:
+            print("GitHub MCP enabled")
         return
 
+    if token:
+        env[GITHUB_TOKEN] = token
     if arguments[:1] == ["mcp"]:
         command = [binary, *options, *arguments]
     elif arguments[:1] == ["review"]:

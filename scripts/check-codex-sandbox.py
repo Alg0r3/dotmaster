@@ -51,6 +51,9 @@ def cannot_connect(family, address, label):
 
 def probe(mode, cap, outside, codex_home, port, local_socket, synthetic_home):
     print("PROBE START", flush=True)
+    if mode == "workspace":
+        report("FAIL" if "GITHUB_MCP_TOKEN" in os.environ else "PASS",
+               "synthetic GitHub MCP token excluded from child environment")
     access("workspace read", Path("tracked").read_bytes, allowed=True)
     workspace_writable = mode in ("workspace", "git-candidate")
     write_label = "workspace write" if workspace_writable else "workspace write blocked"
@@ -370,7 +373,7 @@ def main():
             "XDG_CACHE_HOME": str(scratch / "cache"),
             "XDG_STATE_HOME": str(scratch / "state"),
             "XDG_RUNTIME_DIR": str(runtime), "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_GLOBAL": os.devnull, "GITHUB_MCP_TOKEN": "synthetic-github-token",
         }
         make_fixtures(repo, workspace, outside, host_home, cap, env)
         statuses = []
