@@ -1,5 +1,10 @@
 # Autonomous Codex in a KVM guest
 
+**Experimental.** The launcher has automated tests for its startup checks.
+VM provisioning, guest networking and isolation still need end-to-end
+verification on a KVM host. Complete the [acceptance checks](#acceptance-and-handover)
+under supervision before leaving a task running.
+
 Run `codex auto` **inside a dedicated disposable guest**. It starts Codex
 with full guest access and no approval prompts. It does not connect to a
 remote machine or fall back to local development. The VM, its network and

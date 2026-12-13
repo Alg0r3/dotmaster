@@ -52,9 +52,11 @@ skills stay outside the Stow checkout. Run `make doctor` first. Stop if
 either path is a symlink and review its target. If either directory is
 missing and neither is a symlink, run `mkdir -p ~/.agents/skills` before
 the [Stow preview](../README.md#setup). Review any name conflicts before
-installation. Refresh both [launcher snapshots](agents.md#codex-setup-and-state)
-after deploying the updated global instructions. Both skills share the
-launcher's existing GitHub connection.
+installation. After deploying updated global instructions, refresh each
+[managed home](agents.md#codex-setup-and-state) you use. Inspection,
+supervised development and legacy unattended editing have separate snapshots.
+Only supervised development supplies the shared GitHub MCP connection.
+[Git over SSH](agents.md#git-and-github-workflows) uses separate authentication.
 
 | Request | Expected result |
 | --- | --- |
@@ -64,8 +66,8 @@ launcher's existing GitHub connection.
 | `$github-issue Post the verified test results on #42.` | A progress comment |
 | `$pull-request Open a PR for this branch. It resolves #42.` | A squash-friendly PR linking the issue after checking the diff |
 
-Token detection does not prove access to a particular repository. For example,
-to create tickets in Trame, include Trame in the token's repository selection
+Token detection does not prove access to a particular repository. To create
+issues, include the target repository in the token's repository selection
 and grant [Issues write access](https://docs.github.com/en/rest/issues/issues#create-an-issue).
 The account also needs access and the repository must have issues enabled.
 
@@ -98,5 +100,7 @@ writes are requested. On a branch without changes, expect a report that
 there is nothing to propose.
 
 If a skill is listed but cannot load, check the symlink targets in a normal
-terminal. The sandbox denies reads from the live Dotmaster checkout. Record
-any loading error before relying on the skill. Keep the sandbox policy intact.
+terminal. Inspection and legacy unattended sessions deny shell reads from
+the live Dotmaster checkout. Supervised development blocks launching there
+but allows broad host reads. Check skill discovery and loading separately
+before relying on the skill.

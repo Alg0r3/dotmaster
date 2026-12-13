@@ -5,7 +5,7 @@
 | `codex` | Native CLI with its normal home, environment, options and working directory |
 | `codex inspect` | Explore a checkout with read-only project access and no escalation |
 | `codex dev` | Supervised workspace editing with human approval for escalation and optional GitHub MCP |
-| `codex auto` | Autonomous work inside a [dedicated KVM guest](codex-vm.md) |
+| `codex auto` | Experimental autonomous work inside a [dedicated KVM guest](codex-vm.md) |
 | `codex dev --unattended` | Legacy restricted host editing without Docker or escalation |
 | `codex inspect review --uncommitted` | Review staged, unstaged and untracked changes in the restricted profile |
 
@@ -75,8 +75,10 @@ counters. Other configuration drift blocks startup until reviewed.
 
 Inspection and legacy unattended mode use `codex-restricted.toml`. Inspection
 inherits its secret denials and changes the workspace root to read-only.
-Temporary storage remains available. Linux deny globs are bounded and evaluated
-at sandbox startup. Keep credentials outside workspaces. Shell networking and
+Temporary storage remains available. The restricted profile sets
+`glob_scan_max_depth = 12`. Linux evaluates deny globs at sandbox startup.
+Files deeper than the scan limit can remain readable, including in inspection
+mode. Keep credentials outside workspaces. Shell networking and
 web search are disabled. The client still needs its own OpenAI connection.
 
 Supervised development uses `codex-dev.toml` and the built-in `:workspace`
@@ -126,6 +128,18 @@ reported that its Linux sandbox ignored `Edit` and `Read` globs. Keep real
 credentials outside agent workspaces and verify any path protections separately.
 [Claude sandboxing](https://code.claude.com/docs/en/sandboxing)
 
+## Terminal input and screenshots
+
+In the Codex prompt, use **Ctrl+J** for a newline and **Enter** to submit.
+Use **Ctrl+V** to attach an image from the clipboard. Review the attachment
+before sending it.
+
+For X11 and XWayland, the managed host launcher forwards `XAUTHORITY` when
+set so the client can authenticate to the display. Both managed templates
+exclude that variable from agent shells. This filters the environment only.
+It does not guarantee that the authority file is inaccessible. See the
+[clipboard checks](../tmux/README.md#clipboard) for troubleshooting.
+
 ## Preparing a legacy unattended frontend task
 
 1. Agree the implementation scope and verification commands. Use the project's
@@ -143,8 +157,8 @@ credentials outside agent workspaces and verify any path protections separately.
    resume in unattended mode and run the project checks once **from the agent's
    shell** before leaving. Start with `node --version`, the package manager's
    version, and `git --no-optional-locks status --short`. Run the actual type
-   check, unit tests, linter, formatter check and production build. For Trame,
-   use its documented Vue commands. Validate browser tests separately when the
+   check, unit tests, linter, formatter check and production build.
+   Validate browser tests separately when the
    runner and required services work within the sandbox. A server that needs
    loopback, an unavailable browser binary or an Android SDK outside the
    allowed paths can block those checks. Record any such requirement before
@@ -166,5 +180,13 @@ Inspect the working tree and index before edits. Review applicable hooks,
 filters and signing before approving Git mutations. Obtain explicit authority
 for commits, pushes and merges. The optional Git metadata probe only runs in
 a disposable repository.
+
+Managed host sessions omit `SSH_AUTH_SOCK` from the client environment.
+A local commit can succeed while an SSH push fails with
+`Permission denied (publickey)`. Approving the command does not restore the
+terminal's SSH agent connection. If the remote relies on that agent, review
+the branch and upstream with `git status --short --branch` and run the
+authorised push from your regular terminal. GitHub MCP authenticates
+separately and cannot publish a local branch.
 
 For supervised GitHub access, follow the [GitHub MCP setup guide](github-mcp.md).

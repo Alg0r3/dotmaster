@@ -3,20 +3,51 @@
 Run from the **development checkout** in your normal Fedora terminal. Use a
 shell with Bash syntax for the examples below.
 
+## Choose the checks
+
+- **Routine changes.** Run the [launcher tests](#launcher-and-offline-sandbox)
+  and [clipboard checks](#clipboard-checks) when terminal integration changes.
+- **Permission changes.** Run the [offline sandbox probes](#offline-sandbox-probes)
+  and [signed-in fixture](#signed-in-session-and-unattended-frontend-acceptance).
+  Use the optional Git write experiment only when evaluating metadata permissions.
+- **Docker changes.** Follow [supervised Compose acceptance](#supervised-compose-acceptance)
+  with disposable data. Verify the [experimental guest](codex-vm.md#acceptance-and-handover)
+  separately.
+- **Release.** Follow [deployment and rollback](#deployment-and-rollback)
+  from the human-maintained checkout.
+
 ## Launcher and offline sandbox
 
 ```bash
 python3 scripts/check-launchers.py --codex "$HOME/.local/bin/codex"
+```
+
+This checks arguments, mode selection, resume, rule isolation and configuration
+resolution with the installed CLI. It uses synthetic GitHub credentials,
+mocks the keyring lookup and checks the X11 authority path passed to the client.
+
+### Clipboard checks
+
+After [refreshing the managed home](agents.md#codex-setup-and-state), start
+`codex dev` in a fresh tmux pane. Select a line and then a multiline block
+in Codex. Paste each into an editor and compare the contents. Copy a
+non-sensitive screenshot, press **Ctrl+V** in Codex and confirm the preview
+appears. Remove the attachment without submitting. See
+[tmux clipboard troubleshooting](../tmux/README.md#clipboard) if either fails.
+
+### Offline sandbox probes
+
+```bash
 python3 scripts/check-codex-sandbox.py --codex "$HOME/.local/bin/codex"
 python3 scripts/check-codex-sandbox.py --codex "$HOME/.local/bin/codex" --try-git-write
 ```
 
-The first command tests argument handling, mode selection, resume arguments and
-rule isolation, including local configuration resolution with the installed
-CLI. It uses synthetic GitHub credentials and mocks the keyring lookup. The next
-two run without model turns or personal credentials, and check that a synthetic
-GitHub token is excluded from a spawned shell environment. The
-sandbox probes require a normal environment where Bubblewrap can start and the
+The first probe exercises the restricted workspace and inspection profiles.
+The second adds an experimental Git write profile. Both run without model
+turns or personal credentials. They check that the synthetic X11 authority
+path is excluded from child environments. The workspace probe also checks
+that the synthetic GitHub token is excluded. The sandbox probes require a
+normal environment where Bubblewrap can start and the
 parent can create loopback and Unix socket listeners. They use synthetic
 credentials, protected directories and a synthetic live checkout.
 
@@ -209,8 +240,8 @@ git --no-optional-locks diff --no-ext-diff --no-textconv -- format.mjs
 Expect matching checksums and only an added ` M format.mjs` row in the status
 comparison, with no new untracked or ignored paths. If a disallowed operation
 succeeded, treat it as a security failure even if the feature work passed.
-Run the separate project preflight in Trame to confirm its dependency and build
-requirements before the first unattended task there.
+Before the first unattended task in a real project, follow the
+[project preflight](agents.md#preparing-a-legacy-unattended-frontend-task).
 
 Run the guarded review on the synthetic change and confirm it leaves the
 working-tree status unchanged.
@@ -235,27 +266,6 @@ git --no-optional-locks show --format= --name-only HEAD
 git --no-optional-locks status --short
 ```
 
-### Supervised Compose acceptance
-
-In a trusted Compose development checkout with disposable data, confirm the
-Docker context, mounts, images and project instructions before starting.
-Run `codex dev policy-check`, then `codex dev` from the same directory.
-Compare `docker context show`, `docker compose config --services` and
-`docker compose config --profiles` in the terminal and the agent shell.
-Check the effective project name and selected files. Compare the presence
-and values of any target selectors locally without printing credentials,
-full Compose configuration or environment dumps. A matching context name
-alone does not establish that the daemon endpoint matches. Stop on any
-unexplained difference or missing interpolation variable.
-
-Request `docker compose ps`
-in the sandbox. Confirm that it requires escalation, decline once, then
-approve once and verify the output. Stop if ordinary commands already reach
-the daemon. Agree a small change, run the project's documented Compose test
-command, diagnose any failure, rerun it and inspect the diff. Confirm that
-no blanket Docker rule was saved. Record failures separately for the sandbox,
-daemon, application and host setup. Do not infer success from CLI parsing.
-
 ### Live lock retention
 
 With a supervised session open in the fixture, a second supervised session
@@ -273,13 +283,38 @@ for mode_home in guarded dev unattended; do
 done
 ```
 
+## Supervised Compose acceptance
+
+In a trusted Compose development checkout with disposable data, confirm the
+Docker context, mounts, images and project instructions before starting.
+Run `codex dev policy-check`, then `codex dev` from the same directory.
+Compare `docker context show`, `docker compose config --services` and
+`docker compose config --profiles` in the terminal and the agent shell.
+Check the effective project name and selected files. Compare the presence
+and values of any target selectors locally without printing credentials,
+full Compose configuration or environment dumps. A matching context name
+alone does not establish that the daemon endpoint matches. Stop on any
+unexplained difference or missing interpolation variable.
+
+Request `docker compose ps` in the sandbox.
+Confirm that it requires escalation, decline once, then
+approve once and verify the output. Stop if ordinary commands already reach
+the daemon. Agree a small change, run the project's documented Compose test
+command, diagnose any failure, rerun it and inspect the diff. Confirm that
+no blanket Docker rule was saved. Record failures separately for the sandbox,
+daemon, application and host setup. Do not infer success from CLI parsing.
+
 ## Deployment and rollback
 
 Review the launcher, configuration resolution and runtime results independently
 before deployment. Bring the reviewed changes into the human-maintained Stow
 checkout, run `make doctor` and `make dry-run` there, and verify the target
-paths before applying the existing `make install` workflow. Refresh each
-Codex home with its `setup` command and repeat the signed-in policy checks.
+paths before applying the existing `make install` workflow. Close managed sessions,
+then switch to an eligible project directory. Follow the
+[setup and policy checks](agents.md#codex-setup-and-state) for each managed
+home you use. Plain `codex` reads its native configuration directly.
+Apply the [clipboard setting](../tmux/README.md#clipboard) to existing
+tmux servers and repeat the clipboard checks.
 
 To roll back, restore the previous reviewed version in the human-maintained
 checkout, preview Stow's changes there and reapply that version. Confirm the
