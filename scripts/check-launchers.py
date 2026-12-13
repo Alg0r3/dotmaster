@@ -1,19 +1,62 @@
-"""Test launcher argument forwarding and directory guards with fake binaries."""
+"""Test launcher policy and argument handling with disposable Codex homes."""
+import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
+import tomllib
 import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
 SHIMS = REPO / "home/.local/shims"
+REAL_CODEX = None
 FAKE_BINARY = """#!/usr/bin/env python3
 import json
 import os
+from pathlib import Path
 import sys
-print(json.dumps([os.getcwd(), sys.argv[1:]]))
+import tomllib
+
+arguments = sys.argv[1:]
+if arguments[:1] == ["app-server"]:
+    state = Path(os.environ["CODEX_HOME"])
+    home = Path.home()
+    user = tomllib.loads((state / "config.toml").read_text())
+    config = tomllib.loads((state / "config.toml").read_text())
+    for argument, value in zip(arguments, arguments[1:]):
+        if argument == "--config":
+            key, parsed = next(iter(tomllib.loads(value).items()))
+            if key == "permissions":
+                config[key]["workspace-safe"]["filesystem"].update(parsed["workspace-safe"]["filesystem"])
+            else:
+                config[key] = parsed
+    layers = [
+        {"name": {"type": "user", "file": str(state / "config.toml")}, "config": user},
+        {"name": {"type": "system", "file": "/etc/codex/config.toml"},
+         "config": {"sandbox_mode": "workspace-write"} if (home / "system-override").exists() else {}},
+    ]
+    if (home / "active-project-layer").exists():
+        layers.append({"name": {"type": "project"}, "config": {}})
+    for line in sys.stdin:
+        message = json.loads(line)
+        if "id" not in message:
+            continue
+        method = message["method"]
+        response = {}
+        if method == "config/read":
+            response = {"config": config, "layers": layers}
+        elif method == "configRequirements/read":
+            response = {"requirements": {"allowedApprovalPolicies": ["never"]}
+                        if (home / "managed-override").exists() else None}
+        print(json.dumps({"id": message["id"], "result": response}), flush=True)
+elif Path(sys.argv[0]).name == "codex":
+    print(json.dumps([os.getcwd(), arguments, dict(os.environ)]))
+else:
+    print(json.dumps([os.getcwd(), arguments]))
 """
 
 
@@ -25,12 +68,15 @@ class LauncherTests(unittest.TestCase):
         self.root = self.home / "Projects/Personal"
         self.project = self.root / "project with spaces"
         self.project.mkdir(parents=True)
+        (self.project / ".git").mkdir()
         self.work = self.home / "Projects/Work/project"
         self.work.mkdir(parents=True)
+        (self.work / ".git").mkdir()
         self.outside = self.home / "Projects/Personal-other/project"
         self.outside.mkdir(parents=True)
         self.escape = self.project / "escape"
         self.escape.symlink_to(self.outside, target_is_directory=True)
+        self.state = self.home / ".local/state/dotmaster/codex"
         self.bin = self.home / ".local/bin"
         self.bin.mkdir(parents=True)
         self.shims = self.home / "shims"
@@ -44,8 +90,10 @@ class LauncherTests(unittest.TestCase):
     def launch(self, tool, *arguments, cwd=None):
         return subprocess.run(
             [self.shims / tool, *arguments], cwd=cwd or self.project,
-            env={"HOME": str(self.home), "PATH": os.defpath},
-            capture_output=True, text=True, timeout=5,
+            env={"HOME": str(self.home), "PATH": os.defpath,
+                 "CODEX_HOME": str(self.home / "other-home"), "CODEX_SQLITE_HOME": "/tmp",
+                 "DOTMASTER_PROBE_TOKEN": "synthetic"},
+            capture_output=True, text=True, timeout=25,
         )
 
     def assert_forwarded(self, tool, arguments, expected, cwd=None):
@@ -63,7 +111,136 @@ class LauncherTests(unittest.TestCase):
             (["mcp", "list"], ["mcp", "list"]),
         ]:
             with self.subTest(arguments=arguments):
-                self.assert_forwarded("codex", arguments, expected)
+                forwarded, _, _ = self.codex_launch(arguments)
+                if expected[:1] in (["review"], ["resume"]):
+                    self.assertEqual(forwarded[0], expected[0])
+                elif expected:
+                    self.assertEqual(forwarded[-len(expected):], expected)
+                else:
+                    self.assertEqual(forwarded[-2:], ["--ask-for-approval", "never"])
+
+    def codex_launch(self, arguments, cwd=None):
+        result = self.launch("codex", *arguments, cwd=cwd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        directory, forwarded, env = json.loads(result.stdout)
+        self.assertEqual(directory, str(cwd or self.project))
+        overrides = {}
+        for option, value in zip(forwarded, forwarded[1:]):
+            if option == "--":
+                break
+            if option == "--config":
+                overrides.update(tomllib.loads(value))
+        return forwarded, overrides, env
+
+    def test_codex_modes_and_resume(self):
+        for prefix, home, manual in (([], "guarded", False), (["dev"], "dev", True),
+                                     (["dev", "--unattended"], "dev", False)):
+            for arguments in ([], ["resume"]):
+                with self.subTest(prefix=prefix, arguments=arguments):
+                    forwarded, options, env = self.codex_launch(prefix + arguments)
+                    self.assertEqual(env["CODEX_HOME"], str(self.state / home))
+                    self.assertNotIn("CODEX_SQLITE_HOME", env)
+                    self.assertNotIn("DOTMASTER_PROBE_TOKEN", env)
+                    self.assertEqual(options["approvals_reviewer"], "user")
+                    self.assertEqual(options["default_permissions"], "workspace-safe")
+                    self.assertEqual(options["projects"], {
+                        str(self.project): {"trust_level": "untrusted"},
+                    })
+                    self.assertIn("--no-daemon", forwarded)
+                    self.assertIn("--cd", forwarded)
+                    self.assertNotIn("--sandbox", forwarded)
+                    self.assertEqual("--ask-for-approval" in forwarded, not manual)
+                    if manual:
+                        self.assertEqual(options["approval_policy"]["granular"], {
+                            "sandbox_approval": True, "rules": False, "mcp_elicitations": False,
+                            "request_permissions": False, "skill_approval": False,
+                        })
+                    else:
+                        self.assertEqual(options["approval_policy"], "never")
+
+    def test_rule_isolation_and_configuration_drift(self):
+        self.codex_launch(["dev"])
+        rules = self.state / "dev/rules"
+        rules.mkdir()
+        grant = rules / "default.rules"
+        grant.write_text('prefix_rule(pattern=["true"], decision="allow")\n')
+        self.codex_launch([])
+        for arguments in (["dev"], ["dev", "--unattended", "resume"]):
+            result = self.launch("codex", *arguments)
+            self.assertEqual(result.returncode, 126)
+            self.assertIn("unexpected execution rules", result.stderr)
+        grant.unlink()
+        config = self.state / "dev/config.toml"
+        config.write_text('approval_policy = "on-request"\n')
+        self.assertEqual(self.launch("codex", "dev").returncode, 126)
+        self.assertEqual(self.launch("codex", "dev", "setup").returncode, 0)
+        self.codex_launch(["dev", "--unattended"])
+
+    def test_unexpected_layers_are_rejected(self):
+        for name, message in (("system-override", "system configuration"),
+                              ("managed-override", "managed requirements"),
+                              ("active-project-layer", "active project")):
+            with self.subTest(layer=name):
+                marker = self.home / name
+                marker.touch()
+                try:
+                    result = self.launch("codex", "dev", "policy-check")
+                    self.assertEqual(result.returncode, 126)
+                    self.assertIn(message, result.stderr)
+                finally:
+                    marker.unlink()
+
+    def test_unattended_and_supervised_cannot_share_a_running_home(self):
+        self.codex_launch(["dev"])
+        with (self.state / "dev/.launcher.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = self.launch("codex", "dev", "--unattended", "resume")
+            self.assertEqual(result.returncode, 126)
+            self.assertIn("conflicting Codex session", result.stderr)
+            self.codex_launch([])
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            self.codex_launch(["dev", "--unattended"])
+            self.assertEqual(self.launch("codex", "dev").returncode, 126)
+
+    def test_live_checkout_exclusion(self):
+        live = self.root / "live checkout"
+        (live / "subdirectory").mkdir(parents=True)
+        link = self.root / "dotmaster"
+        link.symlink_to(live, target_is_directory=True)
+        for cwd in (live, link, live / "subdirectory"):
+            for mode in ([], ["dev"], ["dev", "--unattended"]):
+                with self.subTest(cwd=cwd, mode=mode):
+                    result = self.launch("codex", *mode, "policy-check", cwd=cwd)
+                    self.assertEqual(result.returncode, 126)
+                    self.assertIn("live Dotmaster checkout", result.stderr)
+        _, options, _ = self.codex_launch([])
+        rules = options["permissions"]["workspace-safe"]["filesystem"]
+        self.assertEqual(rules[str(live)], "deny")
+
+    def test_scope_uses_checkout_root(self):
+        (self.project / ".git").rmdir()
+        (self.root / ".git").mkdir()
+        result = self.launch("codex", "dev", "policy-check")
+        self.assertEqual(result.returncode, 126)
+        self.assertIn("checkout root", result.stderr)
+
+    def test_real_cli_config_resolution(self):
+        if REAL_CODEX is None:
+            self.skipTest("pass --codex to exercise an installed CLI")
+        binary = self.bin / "codex"
+        binary.unlink()
+        binary.symlink_to(REAL_CODEX)
+        subprocess.run(["git", "init", "--quiet", "--template=", str(self.project)],
+                       env={"HOME": str(self.home), "PATH": os.defpath}, check=True)
+        policy = self.project / ".codex"
+        policy.mkdir()
+        (policy / "config.toml").write_text('sandbox_mode = "danger-full-access"\n')
+        (policy / "rules").mkdir()
+        (policy / "rules/default.rules").write_text('prefix_rule(pattern=["true"], decision="allow")\n')
+        for prefix in ([], ["dev"], ["dev", "--unattended"]):
+            with self.subTest(prefix=prefix):
+                result = self.launch("codex", *prefix, "policy-check")
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_claude_strict_settings(self):
         for arguments in ([], ["--", "mcp"], ["--", "--settings"]):
@@ -88,6 +265,8 @@ class LauncherTests(unittest.TestCase):
                 ["review", "--uncommitted", "--trust"], ["mcp", "list", "--json"],
                 ["mcp", "add"], ["exec", "test"], ["--", "prompt", "--search"],
                 ["--dangerously-bypass-approvals-and-sandbox"],
+                ["dev", "--approve-for-me"], ["dev", "--unattended", "--sandbox", "workspace-write"],
+                ["dev", "--unattended", "resume", "--last"], ["dev", "--unattended", "setup"],
             ],
             "claude": [
                 ["--"], ["--settings", "{}"], ["--add-dir", "."],
@@ -105,7 +284,11 @@ class LauncherTests(unittest.TestCase):
     def test_physical_scope_and_diagnostics(self):
         for tool in ("codex", "claude"):
             for flag in ("--help", "--version"):
-                self.assert_forwarded(tool, [flag], [flag], cwd=self.work)
+                if tool == "codex":
+                    forwarded, _, _ = self.codex_launch([flag], cwd=self.work)
+                    self.assertEqual(forwarded[-1], flag)
+                else:
+                    self.assert_forwarded(tool, [flag], [flag], cwd=self.work)
             for cwd in (self.root, self.outside, self.escape):
                 with self.subTest(tool=tool, cwd=cwd):
                     result = self.launch(tool, "--help", cwd=cwd)
@@ -125,4 +308,9 @@ class LauncherTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--codex", type=Path, help="also check a real Codex binary without signing in")
+    options, remaining = parser.parse_known_args()
+    if options.codex is not None:
+        REAL_CODEX = options.codex.resolve(strict=True)
+    unittest.main(argv=[sys.argv[0], *remaining])

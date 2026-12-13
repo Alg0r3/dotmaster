@@ -3,9 +3,13 @@
 # Allow project edits by default within the workspace-safe sandbox.
 default_permissions = "workspace-safe"
 
-# Refuse approval requests. Audit execution rules separately.
+# Guarded and unattended default. The launcher selects supervised approvals.
 approval_policy = "never"
+approvals_reviewer = "user"
 allow_login_shell = false
+project_root_markers = [".git"]
+cli_auth_credentials_store = "file"
+check_for_update_on_startup = false
 
 # Cached web search is useful for docs while keeping shell/network access separate.
 web_search = "cached"
@@ -35,8 +39,12 @@ extends = ":workspace"
 glob_scan_max_depth = 12
 ":root" = "deny"
 ":minimal" = "read"
+"~/Projects/Personal/dotmaster" = "deny"
+"~/.local/state/dotmaster/codex" = "deny"
+"~/.codex" = "deny"
 "~/.codex/packages/standalone" = "read"
 "~/.codex/packages/app-server-daemon/releases" = "read"
+"/run/docker.sock" = "deny"
 
 [permissions.workspace-safe.filesystem.":workspace_roots"]
 "." = "write"
@@ -78,3 +86,13 @@ enabled = false
 
 [features]
 memories = false
+hooks = false
+apps = false
+browser_use = false
+computer_use = false
+remote_plugin = false
+skill_mcp_dependency_install = false
+network_proxy = false
+config_tools = false
+request_permissions_tool = false
+exec_permission_approvals = false
