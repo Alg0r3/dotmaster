@@ -70,6 +70,21 @@ def lock_home(state, exclusive):
     os.set_inheritable(descriptor, True)
 
 
+def without_accessibility_marker(config):
+    if not isinstance(config, dict):
+        return config
+    tui = config.get("tui", {})
+    if not isinstance(tui, dict) or tui.get("screen_reader_detection_done") is not True:
+        return config
+    config = dict(config)
+    remaining = {key: value for key, value in tui.items() if key != "screen_reader_detection_done"}
+    if remaining:
+        config["tui"] = remaining
+    else:
+        del config["tui"]
+    return config
+
+
 def prepare_home(state, refresh):
     check_policy_files(state)
     for name in ("config.toml", "AGENTS.md"):
@@ -87,7 +102,15 @@ def prepare_home(state, refresh):
                     temporary.replace(target)
                 finally:
                     temporary.unlink(missing_ok=True)
-        elif target.read_bytes() != source:
+        else:
+            saved = target.read_bytes()
+            if saved == source:
+                continue
+            if name == "config.toml" and (
+                without_accessibility_marker(tomllib.loads(saved.decode()))
+                == without_accessibility_marker(tomllib.loads(source.decode()))
+            ):
+                continue
             raise PolicyError(f"{target} differs from Dotmaster; review it and run this mode's setup")
 
 
@@ -145,7 +168,8 @@ def validate_config(resolved, requirements, expected, state, tracked):
     user_layer = active.get("user", {})
     if (user_layer.get("name", {}).get("file") != str(state / "config.toml")
             or user_layer.get("name", {}).get("profile") is not None
-            or user_layer.get("config") != tracked):
+            or without_accessibility_marker(user_layer.get("config", {}))
+            != without_accessibility_marker(tracked)):
         raise PolicyError("unexpected user configuration layer")
     system_layer = active.get("system")
     if (system_layer is None or system_layer["config"]
@@ -233,7 +257,9 @@ def launch(binary, mode, arguments):
     if arguments[:1] == ["mcp"]:
         command = [binary, *options, *arguments]
     elif arguments[:1] == ["review"]:
-        command = [binary, "review", "--strict-config", *options, *arguments[1:]]
+        # Native review uses the non-interactive in-process app server. Its
+        # dispatcher forwards top-level config overrides to that execution path.
+        command = [binary, *options, "review", "--strict-config", *arguments[1:]]
     else:
         # Resume takes its own launch options. Pin the cwd and permission settings
         # so a saved thread cannot supply them through the current-directory picker.

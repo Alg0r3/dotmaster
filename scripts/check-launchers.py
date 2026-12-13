@@ -112,8 +112,10 @@ class LauncherTests(unittest.TestCase):
         ]:
             with self.subTest(arguments=arguments):
                 forwarded, _, _ = self.codex_launch(arguments)
-                if expected[:1] in (["review"], ["resume"]):
+                if expected == ["resume"]:
                     self.assertEqual(forwarded[0], expected[0])
+                elif expected == ["review", "--uncommitted"]:
+                    self.assertEqual(forwarded[-3:], ["review", "--strict-config", "--uncommitted"])
                 elif expected:
                     self.assertEqual(forwarded[-len(expected):], expected)
                 else:
@@ -157,6 +159,25 @@ class LauncherTests(unittest.TestCase):
                         })
                     else:
                         self.assertEqual(options["approval_policy"], "never")
+
+    def test_codex_review_pins_guarded_policy(self):
+        forwarded, options, env = self.codex_launch(["review", "--uncommitted"])
+        self.assertEqual(env["CODEX_HOME"], str(self.state / "guarded"))
+        self.assertNotIn("--no-daemon", forwarded)
+        self.assertNotIn("--sandbox", forwarded)
+        self.assertEqual(options["approval_policy"], "never")
+        self.assertEqual(options["approvals_reviewer"], "user")
+        self.assertEqual(options["default_permissions"], "workspace-safe")
+        self.assertEqual(options["projects"], {str(self.project): {"trust_level": "untrusted"}})
+
+    def test_accessibility_marker_does_not_block_relaunch(self):
+        self.codex_launch(["dev"])
+        config = self.state / "dev/config.toml"
+        config.write_text(config.read_text() + "\n[tui]\nscreen_reader_detection_done = true\n")
+        self.codex_launch(["dev", "--unattended", "resume"])
+        with config.open("a") as stream:
+            stream.write('screen_reader_detection_done_extra = true\n')
+        self.assertEqual(self.launch("codex", "dev", "policy-check").returncode, 126)
 
     def test_rule_isolation_and_configuration_drift(self):
         self.codex_launch(["dev"])
@@ -262,7 +283,8 @@ class LauncherTests(unittest.TestCase):
             "codex": [
                 ["--"], ["--config=approval_policy=on-request"], ["-C", "."],
                 ["resume", "--all"], ["resume", "name"], ["review", "--base", "main"],
-                ["review", "--uncommitted", "--trust"], ["mcp", "list", "--json"],
+                ["review", "--uncommitted", "--trust"], ["review", "--uncommitted", "--no-daemon"],
+                ["mcp", "list", "--json"],
                 ["mcp", "add"], ["exec", "test"], ["--", "prompt", "--search"],
                 ["--dangerously-bypass-approvals-and-sandbox"],
                 ["dev", "--approve-for-me"], ["dev", "--unattended", "--sandbox", "workspace-write"],

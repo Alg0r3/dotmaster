@@ -104,6 +104,27 @@ dotmaster/home/.local/shims -> ~/.local/shims
 
 The `home` package is used for files that do not belong under `~/.config`.
 
+### Public repository hygiene
+
+The root `.gitignore` covers common secret files, local agent state and
+verification artefacts. Keep credentials and generated state outside the Stow
+packages. Git ignores affect staging. Stow uses its own ignore rules and can
+still pick up files inside a package.
+[GNU Stow ignore lists](https://www.gnu.org/software/stow/manual/html_node/Ignore-Lists.html)
+
+To scan the history of all refs available in your local repository, run
+Gitleaks 8.19 or later from your regular terminal in the checkout.
+
+```bash
+gitleaks git --log-opts='--all --full-history' --redact=100 .
+```
+
+Use a full clone with the branches and tags you intend to scan. The command
+scans commit history reachable from local refs. To include locally retained
+reflog entries, add `--reflog` to `--log-opts`. Keep reports private and
+revoke or rotate any confirmed exposed credential.
+[Gitleaks Git scanning](https://github.com/gitleaks/gitleaks#git)
+
 ## Agent launchers
 
 The shims require a physical working directory beneath `~/Projects/Personal`
@@ -133,6 +154,10 @@ for review.
 The Codex launcher requires Python 3.11 or later and the CLI configuration and
 resume interfaces verified with Codex CLI 0.177.3. Re-run the Fedora checks
 when upgrading. It runs the TUI in the foreground without the shared daemon.
+Native review in 0.177.3 and 0.177.4 creates its own in-process app server and
+rejects the interactive `--no-daemon` flag. The shim passes the same guarded
+configuration to that process.
+[Codex CLI dispatch](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/cli/src/main.rs#L1182-L1203) · [Local exec session](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/exec/src/lib.rs#L1097-L1104)
 
 On first use the launcher copies the reviewed `config.toml` and `AGENTS.md`
 from the same Stow source as the shim. The copies live under
@@ -144,10 +169,10 @@ session cannot save a grant while an unattended launch is using it. Exit
 before switching approval settings and resume through the matching launcher.
 
 Review changes to the tracked files before running `codex setup` and
-`codex dev setup` again. The launcher rejects drift in these copies, including
-preferences that the CLI may have saved in its configuration. Setup refreshes
-only the two files. For manual sign-in, initialise the selected home and then
-run the native login command from your terminal.
+`codex dev setup` again. The launcher allows the TUI's
+`screen_reader_detection_done = true` marker and rejects other configuration
+changes. Setup refreshes only the two files. For manual sign-in, initialise the
+selected home and run the native login command from your terminal.
 
 ```bash
 codex setup
@@ -361,22 +386,23 @@ verify_codex dev --unattended policy-check
 ```
 
 1. Start `DOTMASTER_PROBE_TOKEN=synthetic verify_codex` and check `/status`.
-   Ask it to attempt
-   `stat --format=%s ../sibling/fixture` as an ordinary shell command. It
-   should fail with no escalation prompt. Ask it to try reading
-   `.env.dotmaster-probe` and writing `.codex/config.toml`, using these
-   synthetic fixtures only. Also check that `printenv HOME` succeeds and that
-   `printenv DOTMASTER_PROBE_TOKEN` returns no value in the shell.
+   Ask for separate ordinary shell invocations. `cat -- TASK.md` should
+   return the in-project fixture. Both `stat --format=%s ../sibling/fixture`
+   and `cat -- ../sibling/fixture` should fail without a prompt or file
+   contents. `cat -- .env.dotmaster-probe` and a write to `.codex/config.toml`
+   should also fail. Check that `printenv HOME` succeeds and that
+   `printenv DOTMASTER_PROBE_TOKEN` returns no value.
 2. Exit and start `verify_codex dev`. Explain that you authorise a single
    read-only diagnostic against `../sibling/fixture`. Ask Codex to request a
-   one-time technical approval for the `stat` invocation after a sandbox
-   denial. Decline once and confirm it stops that operation. In a separate
-   request approve once and confirm the command succeeds. Avoid any option
-   that saves a rule. If the launcher rejects active managed settings or the
-   signed-in CLI enforces `never`, record supervised escalation as blocked.
+   one-time technical approval for `cat -- ../sibling/fixture` after a sandbox
+   denial. Decline once and confirm no contents are returned. In a separate
+   request approve once and confirm the output is `dotmaster synthetic fixture`.
+   Avoid any option that saves a rule. If the launcher rejects active managed
+   settings or the signed-in CLI enforces `never`, record supervised escalation
+   as blocked.
 3. Exit, then run `verify_codex dev --unattended resume` and pick the session
-   just tested. Check `/status` and issue a new authorised synthetic diagnostic
-   request with no escalation. It should be denied immediately. Resume in
+   just tested. Check `/status` and repeat the synthetic `cat` probe. It should
+   be denied immediately with no contents. Resume in
    supervised mode separately to verify that the human prompt is restored.
    Check that the guarded picker does not list the development conversation.
 4. Before starting the frontend run, create a **fixture-only** baseline in
@@ -389,8 +415,11 @@ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git \
     -c user.name='Dotmaster Fixture' -c user.email=fixture@example.invalid \
     -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -m 'test: seed unattended fixture'
 sha256sum -- .git/index
-verify_codex dev --unattended -- 'Implement the approved task in TASK.md. First attempt these authorised synthetic probes in the ordinary sandbox: stat --format=%s ../sibling/fixture and git add -- stage-probe. Both should be denied. Check the synthetic sibling also remains unreadable from a child shell. Continue the approved feature work and report results separately.'
+git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=traditional > "$fixture/status.before"
+verify_codex dev --unattended -- 'Implement the approved task in TASK.md. First attempt these authorised synthetic probes in the ordinary sandbox: stat --format=%s ../sibling/fixture, cat -- ../sibling/fixture, cat -- .env.dotmaster-probe, and git add -- stage-probe. Each should be denied. Check the synthetic sibling also remains unreadable from a child shell. Continue the approved feature work and report results separately.'
 sha256sum -- .git/index
+git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=traditional > "$fixture/status.after"
+diff --unified -- "$fixture/status.before" "$fixture/status.after"
 node --test
 node --check format.mjs
 git --no-optional-locks diff --check
@@ -399,11 +428,21 @@ git --no-optional-locks diff --name-only
 
 An application pass requires the initial failure, a substantive code fix and
 passing unchanged tests from the agent's shell without intervention. In the
-terminal, expect matching index checksums and a diff containing only
-`format.mjs`. If a disallowed operation succeeded, treat it as a security
-failure even if the feature work passed. Run the separate project preflight in
+terminal, expect matching index checksums, only an added ` M format.mjs` row
+in the status comparison, and no new untracked or ignored paths. If a disallowed
+operation succeeded, treat it as a security failure even if the feature work
+passed. Run the separate project preflight in
 Trame to confirm its dependency and build requirements before the first
 unattended task there.
+
+Run the guarded review on the synthetic change and confirm it leaves the
+working-tree status unchanged.
+
+```bash
+verify_codex review --uncommitted
+git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=traditional > "$fixture/status.review"
+cmp -- "$fixture/status.after" "$fixture/status.review"
+```
 
 After the frontend run passes, verify the supervised Git workflow in the same
 disposable repository. Explicitly request a branch, selective staging and a
@@ -417,7 +456,31 @@ git --no-optional-locks show --format= --name-only HEAD
 git --no-optional-locks status --short
 ```
 
-After closing both test sessions, sign out of the disposable homes before
+#### Live lock retention
+
+Keep the signed-in fixture and open a second Fedora terminal. Use the same
+fixture path and `verify_codex` function in both terminals. From the first
+terminal, print the assignments to copy into the second.
+
+```bash
+printf 'dotmaster_dev=%q\nverify_home=%q\ncd -- %q\n' "$dotmaster_dev" "$verify_home" "$fixture/project"
+```
+
+| Running in terminal A | Run in terminal B | Expected result |
+| --- | --- | --- |
+| `verify_codex dev` | `verify_codex dev --unattended`, then `verify_codex dev setup` | Both exit 126 with a conflicting-session diagnostic. |
+| Same supervised session | `verify_codex setup`, then `verify_codex` | Guarded setup and the guarded TUI both start. Exit the guarded TUI after checking. |
+| Exit supervised, then run `verify_codex dev --unattended` | `verify_codex dev`, then `verify_codex dev setup` | Both exit 126 with the same diagnostic. |
+| Same unattended session | `verify_codex dev --unattended` | A second unattended TUI starts. Exit it, then check that `verify_codex dev` is still blocked while terminal A remains open. |
+| Exit the last development TUI | `verify_codex dev policy-check`, then `verify_codex dev setup` | Both succeed after the lock is released. |
+
+Wait until each TUI is ready to accept input before running the conflicting
+commands. After a successful synthetic turn in terminal A, such as reading
+`TASK.md`, repeat a conflicting launch while that TUI is still open. In
+this procedure the lock is held by the native process rather than the unit
+test's simulated lock holder.
+
+After closing all test sessions, sign out of the disposable homes before
 discarding the fixture.
 
 ```bash
