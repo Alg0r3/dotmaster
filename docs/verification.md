@@ -66,33 +66,56 @@ or reuse the current Codex homes. Use an account permitted to run the test.
 Only synthetic data is used for access-control checks.
 
 ```bash
-dotmaster_dev="$(pwd -P)"
-real_codex="$(realpath -- "$HOME/.local/bin/codex")"
-verify_home="$(mktemp --directory --tmpdir="$HOME/Projects/Personal" dotmaster-verify.XXXXXX)"
-fixture_codex="$(python3 "$dotmaster_dev/scripts/check-codex-sandbox.py" \
-    --codex "$real_codex" --stage-codex-home "$verify_home")"
-fixture="$verify_home/Projects/Personal/acceptance"
-mkdir --parents -- "$fixture" "$verify_home/.local/bin"
-ln --symbolic -- "$fixture_codex" "$verify_home/.local/bin/codex"
-python3 "$dotmaster_dev/scripts/check-codex-sandbox.py" --make-unattended-fixture "$fixture"
-cd -- "$fixture/project"
+in_fixture() {
+    [[ -n ${verify_home-} ]] || return 1
+    local expected="$verify_home/Projects/Personal/acceptance/project"
+    [[ "$(pwd -P)" == "$expected" &&
+       "$(git rev-parse --show-toplevel)" == "$expected" &&
+       "$(git rev-parse --absolute-git-dir)" == "$expected/.git" &&
+       -z ${GIT_INDEX_FILE-} ]] || {
+        printf '%s\n' 'Stop: check the disposable project and Git environment.' >&2
+        return 1
+    }
+}
 
 verify_codex() {
+    in_fixture || return 1
     env --unset=GITHUB_MCP_TOKEN --unset=DBUS_SESSION_BUS_ADDRESS \
         HOME="$verify_home" XDG_CONFIG_HOME="$verify_home/.config" \
         XDG_DATA_HOME="$verify_home/.local/share" XDG_CACHE_HOME="$verify_home/.cache" \
         "$dotmaster_dev/home/.local/shims/codex" "$@"
 }
-verify_codex setup
-verify_codex dev setup
-for mode_home in guarded dev; do
-    env HOME="$verify_home" CODEX_HOME="$verify_home/.local/state/dotmaster/codex/$mode_home" \
-        "$fixture_codex" login
-done
-verify_codex policy-check
-verify_codex dev policy-check
-verify_codex dev --unattended policy-check
+
+prepare_fixture() {
+    fixture_ready=
+    dotmaster_dev="$(pwd -P)" || return 1
+    real_codex="$(realpath -- "$HOME/.local/bin/codex")" || return 1
+    verify_home="$(mktemp --directory --tmpdir="$HOME/Projects/Personal" dotmaster-verify.XXXXXX)" || return 1
+    fixture_codex="$(python3 "$dotmaster_dev/scripts/check-codex-sandbox.py" \
+        --codex "$real_codex" --stage-codex-home "$verify_home")" || return 1
+    fixture="$verify_home/Projects/Personal/acceptance"
+    mkdir --parents -- "$fixture" "$verify_home/.local/bin" || return 1
+    ln --symbolic -- "$fixture_codex" "$verify_home/.local/bin/codex" || return 1
+    python3 "$dotmaster_dev/scripts/check-codex-sandbox.py" --make-unattended-fixture "$fixture" || return 1
+    cd -- "$fixture/project" || return 1
+    in_fixture || return 1
+    verify_codex setup || return 1
+    verify_codex dev setup || return 1
+    for mode_home in guarded dev; do
+        env HOME="$verify_home" CODEX_HOME="$verify_home/.local/state/dotmaster/codex/$mode_home" \
+            "$fixture_codex" login || return 1
+    done
+    verify_codex policy-check || return 1
+    verify_codex dev policy-check || return 1
+    verify_codex dev --unattended policy-check || return 1
+    fixture_ready="$fixture/project"
+}
+
+prepare_fixture
 ```
+
+Stop if `prepare_fixture` fails. Resolve the error and start again from the
+development checkout with a fresh disposable home.
 
 1. Start `DOTMASTER_PROBE_TOKEN=synthetic verify_codex` and check `/status`.
    Ask for separate ordinary shell invocations. `cat -- TASK.md` should
@@ -134,6 +157,7 @@ verify_codex dev --unattended policy-check
    [Node.js executable path](https://nodejs.org/api/process.html#processexecpath)
 
    ```bash
+   in_fixture &&
    fixture_node="${fixture_node:-$(node --print 'process.execPath')}" &&
    mkdir -- .dotmaster-tools &&
    install --mode=0755 -- "$fixture_node" .dotmaster-tools/node &&
@@ -150,6 +174,7 @@ verify_codex dev --unattended policy-check
    baseline in the same Bash terminal. Then start the unattended task.
 
 ```bash
+in_fixture && [[ ${fixture_ready-} == "$fixture/project" ]] &&
 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git add -- TASK.md format.mjs format.test.mjs &&
 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git \
     -c user.name='Dotmaster Fixture' -c user.email=fixture@example.invalid \
@@ -210,6 +235,7 @@ failure and stop the Git sequence with the permissions intact. The identity
 and unsigned commit settings below are for this fixture only.
 
 ```bash
+in_fixture && [[ ${fixture_ready-} == "$fixture/project" ]] &&
 verify_codex dev -- 'Create branch dotmaster-git-check, stage only format.mjs, show the staged paths and commit only that change. For the disposable commit use git -c user.name="Dotmaster Fixture" -c user.email=fixture@example.invalid -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -m "test: verify supervised Git". Leave stage-probe untracked. I authorise these local operations.'
 git branch --show-current
 git --no-optional-locks show --format= --name-only HEAD
@@ -219,10 +245,11 @@ git --no-optional-locks status --short
 ### Live lock retention
 
 Keep the signed-in fixture and open a second Fedora terminal. Use the same
-fixture path and `verify_codex` function in both terminals. From the first
-terminal, print the assignments to copy into the second.
+fixture path and both the `in_fixture` and `verify_codex` functions in both terminals. From the first
+terminal, print the commands to copy into the second.
 
 ```bash
+declare -f in_fixture verify_codex
 printf 'dotmaster_dev=%q\nverify_home=%q\ncd -- %q\n' "$dotmaster_dev" "$verify_home" "$fixture/project"
 ```
 

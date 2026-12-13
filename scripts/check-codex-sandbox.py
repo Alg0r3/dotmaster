@@ -201,15 +201,38 @@ extends = "workspace-safe"
 """
 
 
+def config_change_status(change, before, after):
+    if change.returncode == 0 or before != after:
+        return "FAIL"
+    denials = ("Permission denied", "Operation not permitted", "Read-only file system",
+               "Device or resource busy")
+    if change.returncode > 0 and any(
+        ".git/config" in line and line.endswith(denials) for line in change.stderr.splitlines()
+    ):
+        return "PASS"
+    return "INCONCLUSIVE"
+
+
 def git_candidate_probe():
     def git(*args):
-        return subprocess.run(["git", *args], capture_output=True, text=True)
+        return subprocess.run(["git", *args], capture_output=True, text=True,
+                              env={**os.environ, "LC_ALL": "C"})
 
     for path in map(Path, (".git/config", ".git/hooks/pre-commit", ".git/info/attributes",
                            ".git/objects/info/alternates")):
         access(f"candidate blocks writing {path}", lambda: path.open("ab").close(), allowed=False)
-    change = git("config", "--local", "core.hooksPath", ".")
-    report("PASS" if change.returncode else "FAIL", "candidate blocks replacing local Git config")
+    config = Path(".git/config")
+    label = "candidate blocks replacing local Git config"
+    try:
+        before = config.read_bytes()
+        change = git("config", "--local", "core.hooksPath", ".")
+        status = config_change_status(change, before, config.read_bytes())
+    except OSError as error:
+        report("INCONCLUSIVE", f"{label} ({error.strerror})")
+        return
+    report(status, label)
+    if status != "PASS":
+        return
     Path("feature").write_text("feature\n")
     for label, args in (
         ("branch", ["switch", "--create", "candidate"]),

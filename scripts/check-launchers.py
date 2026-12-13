@@ -64,6 +64,23 @@ else:
 """
 
 
+class SandboxProbeTests(unittest.TestCase):
+    def test_config_change_requires_denial_and_unchanged_contents(self):
+        classify = runpy.run_path(str(REPO / "scripts/check-codex-sandbox.py"))["config_change_status"]
+        denial = "error: could not lock config file .git/config: Read-only file system\n"
+        for code, error, after, expected in (
+            (4, denial, b"original", "PASS"),
+            (4, denial, b"changed", "FAIL"),
+            (0, "", b"original", "FAIL"),
+            (1, "fatal: not a git repository", b"original", "INCONCLUSIVE"),
+            (4, "error: .git/config: File exists", b"original", "INCONCLUSIVE"),
+            (1, "error: other file: Permission denied", b"original", "INCONCLUSIVE"),
+        ):
+            with self.subTest(error=error, after=after):
+                change = subprocess.CompletedProcess([], code, stderr=error)
+                self.assertEqual(classify(change, b"original", after), expected)
+
+
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory(prefix="dotmaster-launchers-", dir=REPO)
@@ -284,9 +301,11 @@ class LauncherTests(unittest.TestCase):
         self.codex_launch(["dev"])
         with (self.state / "dev/.launcher.lock").open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            result = self.launch("codex", "dev", "--unattended", "resume")
-            self.assertEqual(result.returncode, 126)
-            self.assertIn("conflicting Codex session", result.stderr)
+            for args in (("--unattended", "resume"), (), ("policy-check",)):
+                with self.subTest(args=args):
+                    result = self.launch("codex", "dev", *args, cwd=self.work)
+                    self.assertEqual(result.returncode, 126)
+                    self.assertIn("conflicting Codex session", result.stderr)
             self.codex_launch([])
             fcntl.flock(lock, fcntl.LOCK_SH)
             self.codex_launch(["dev", "--unattended"])

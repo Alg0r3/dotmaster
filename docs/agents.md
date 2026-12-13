@@ -36,10 +36,12 @@ On first use the launcher copies the reviewed `config.toml` and `AGENTS.md`
 from the same Stow source as the shim. The copies live under
 `~/.local/state/dotmaster/codex/guarded` and
 `~/.local/state/dotmaster/codex/dev`, in separate private directories. The two
-development approval settings use the same development home. The launcher
-serialises supervised use against unattended use in that home so a supervised
-session cannot save a grant while an unattended launch is using it. Exit
-before switching approval settings and resume through the matching launcher.
+development approval settings use the same development home. Only one supervised session can
+run at a time across all repositories. While it runs, other development
+commands, including `codex dev policy-check`, are blocked. Multiple unattended
+sessions can run together. They block supervised launches so a supervised
+session cannot save a grant while an unattended session is using it.
+Guarded sessions use their own home and can run alongside either mode.
 
 Review changes to the tracked files before running `codex setup` and
 `codex dev setup` again. The launcher accepts the TUI's
