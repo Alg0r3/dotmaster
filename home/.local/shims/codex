@@ -2,15 +2,26 @@
 set -euo pipefail
 
 usage_error() {
-    printf '%s\n' 'codex shim: use codex [<prompt>], codex -- <prompt>, codex resume, codex review --uncommitted, codex mcp list, codex --help, or codex --version' >&2
+    printf '%s\n' 'codex shim: use codex [dev [--unattended]] [<prompt> | -- <prompt> | resume | setup | policy-check | --help | --version], codex review --uncommitted, or codex mcp list' >&2
     exit 126
 }
+
+mode=guarded
+if [[ "${1-}" == dev ]]; then
+    mode=supervised
+    shift
+    if [[ "${1-}" == --unattended ]]; then
+        mode=unattended
+        shift
+    fi
+fi
 
 case "$#" in
     0) ;;
     1)
         case "$1" in
-            --help|--version|resume) ;;
+            --help|--version|resume|policy-check) ;;
+            setup) [[ "$mode" != unattended ]] || usage_error ;;
             -*) usage_error ;;
             *) set -- -- "$1" ;;
         esac
@@ -18,8 +29,8 @@ case "$#" in
     2)
         case "$1" in
             --) ;;
-            review) [[ "$2" == --uncommitted ]] || usage_error ;;
-            mcp) [[ "$2" == list ]] || usage_error ;;
+            review) [[ "$mode" == guarded && "$2" == --uncommitted ]] || usage_error ;;
+            mcp) [[ "$mode" == guarded && "$2" == list ]] || usage_error ;;
             *) usage_error ;;
         esac
         ;;
@@ -27,4 +38,4 @@ case "$#" in
 esac
 
 shim_path="$(realpath -- "${BASH_SOURCE[0]}")"
-source "${shim_path%/*}/ai-launcher.bash" codex "$@"
+source "${shim_path%/*}/ai-launcher.bash" codex "$mode" "$@"

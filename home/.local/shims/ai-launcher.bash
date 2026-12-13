@@ -15,6 +15,9 @@ for root in "$HOME/Projects/Personal" "$HOME/Projects/Work"; do
             printf '%s launcher: executable points back to the shim: %s\n' "$tool" "$binary" >&2
             exit 126
         fi
+        if [[ "$tool" == codex ]]; then
+            exec /usr/bin/python3 -I "${shim_path%/*}/codex-policy.py" "$binary" "$@"
+        fi
         exec "$binary" "$@"
     fi
 done

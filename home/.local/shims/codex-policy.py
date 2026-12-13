@@ -1,0 +1,334 @@
+"""Prepare and check Dotmaster's two local Codex homes before launching."""
+
+from copy import deepcopy
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+
+SOURCE = Path(__file__).resolve().parents[2] / ".codex"
+SYSTEM_CONFIG = Path("/etc/codex")
+PROFILE = "workspace-safe"
+SUPERVISED = {"granular": {
+    "sandbox_approval": True, "rules": False, "mcp_elicitations": False,
+    "request_permissions": False, "skill_approval": False,
+}}
+GITHUB_TOKEN = "GITHUB_MCP_TOKEN"
+GITHUB_MCP = (
+    'mcp_servers = { github = { url = "https://api.githubcopilot.com/mcp/", '
+    'environment_id = "local", enabled = true, '
+    'bearer_token_env_var = "GITHUB_MCP_TOKEN", default_tools_approval_mode = "prompt", '
+    'enabled_tools = ["issue_read", "list_issues", "search_issues", '
+    '"pull_request_read", "list_pull_requests", "search_pull_requests", '
+    '"issue_write", "add_issue_comment", "create_pull_request", "update_pull_request"], '
+    'tools = { issue_read = { approval_mode = "approve" }, '
+    'list_issues = { approval_mode = "approve" }, search_issues = { approval_mode = "approve" }, '
+    'pull_request_read = { approval_mode = "approve" }, '
+    'list_pull_requests = { approval_mode = "approve" }, '
+    'search_pull_requests = { approval_mode = "approve" } } } }'
+)
+CLIENT_ENV = {
+    "PATH", "USER", "LOGNAME", "SHELL", "TERM", "COLORTERM", "LANG", "LANGUAGE",
+    "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
+    "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
+}
+
+
+class PolicyError(Exception):
+    pass
+
+
+def present(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def check_policy_files(folder):
+    rules = folder / "rules"
+    if present(rules):
+        if rules.is_symlink() or not rules.is_dir() or any(
+            path.suffix == ".rules" for path in rules.iterdir()
+        ):
+            raise PolicyError(f"unexpected execution rules in {rules}")
+    for name in ("hooks.json", "AGENTS.override.md"):
+        if present(folder / name):
+            raise PolicyError(f"unexpected override in {folder / name}")
+
+
+def lock_home(state, exclusive):
+    if state.resolve() != state:
+        raise PolicyError("Codex state directory must not be symlinked")
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
+    info = state.stat()
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise PolicyError(f"{state} must be owned by you and have mode 0700")
+    descriptor = os.open(state / ".launcher.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        raise PolicyError("Codex launcher lock must be a regular file")
+    try:
+        fcntl.flock(descriptor, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+    except BlockingIOError as error:
+        raise PolicyError("close the conflicting Codex session in this home before continuing") from error
+    # Keep the lock across exec, so a supervised launch cannot add rules while
+    # an unattended launch is using the same home.
+    os.set_inheritable(descriptor, True)
+
+
+def without_tui_state(config):
+    if not isinstance(config, dict):
+        return config
+    tui = config.get("tui", {})
+    if not isinstance(tui, dict):
+        return config
+    remaining = tui.copy()
+    if remaining.get("screen_reader_detection_done") is True:
+        del remaining["screen_reader_detection_done"]
+    tooltips = remaining.get("model_availability_nux")
+    # Codex stores the number of times it showed each model's startup tooltip.
+    if isinstance(tooltips, dict) and all(
+        type(count) is int and 0 <= count < 2**32 for count in tooltips.values()
+    ):
+        del remaining["model_availability_nux"]
+    if remaining == tui:
+        return config
+    config = dict(config)
+    if remaining:
+        config["tui"] = remaining
+    else:
+        del config["tui"]
+    return config
+
+
+def prepare_home(state, refresh):
+    check_policy_files(state)
+    for name in ("config.toml", "AGENTS.md"):
+        source = (SOURCE / name).read_bytes()
+        target = state / name
+        exists = present(target)
+        if exists and not stat.S_ISREG(target.lstat().st_mode):
+            raise PolicyError(f"expected a regular file at {target}")
+        if refresh or not exists:
+            with tempfile.NamedTemporaryFile(dir=state, delete=False) as copy:
+                temporary = Path(copy.name)
+                try:
+                    copy.write(source)
+                    copy.close()
+                    temporary.replace(target)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        else:
+            saved = target.read_bytes()
+            if saved == source:
+                continue
+            if name == "config.toml" and (
+                without_tui_state(tomllib.loads(saved.decode()))
+                == without_tui_state(tomllib.loads(source.decode()))
+            ):
+                continue
+            raise PolicyError(f"{target} differs from Dotmaster; review it and run this mode's setup")
+
+
+def github_token(env):
+    token = os.environ.get(GITHUB_TOKEN, "").strip()
+    if token or not env.get("DBUS_SESSION_BUS_ADDRESS"):
+        return token
+    try:
+        result = subprocess.run(
+            ["/usr/bin/secret-tool", "lookup", "application", "dotmaster", "service", "github-mcp"],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def inspect_config(binary, options, env, cwd):
+    def timeout(*_args):
+        raise TimeoutError("Codex configuration query timed out")
+
+    def request(method, params, identifier=None):
+        message = {"method": method, "params": params}
+        if identifier is not None:
+            message["id"] = identifier
+        server.stdin.write(json.dumps(message) + "\n")
+        server.stdin.flush()
+        if identifier is None:
+            return None
+        for line in server.stdout:
+            reply = json.loads(line)
+            if reply.get("id") == identifier:
+                if "result" in reply:
+                    return reply["result"]
+                break
+        raise PolicyError(f"Codex could not answer {method}; check the installed CLI and policy")
+
+    command = [binary, "app-server", "--strict-config", *options, "--listen", "stdio://"]
+    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True) as server:
+        previous = signal.signal(signal.SIGALRM, timeout)
+        signal.alarm(20)
+        try:
+            request("initialize", {"clientInfo": {"name": "dotmaster", "version": "1"},
+                                   "capabilities": {"experimentalApi": True}}, 0)
+            request("initialized", {})
+            resolved = request("config/read", {"cwd": str(cwd), "includeLayers": True}, 1)
+            requirements = request("configRequirements/read", {}, 2)
+            return resolved, requirements
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+            server.kill()
+
+
+def validate_config(resolved, requirements, expected, state, tracked):
+    if "requirements" not in requirements or requirements["requirements"] is not None:
+        raise PolicyError("managed requirements are active or unrecognised; review them in your terminal")
+    active = {}
+    for layer in resolved["layers"]:
+        if layer.get("disabledReason"):
+            continue
+        kind = layer["name"]["type"]
+        if kind in active:
+            raise PolicyError(f"multiple active {kind} configuration layers")
+        active[kind] = layer
+    if set(active) - {"system", "user", "sessionFlags"}:
+        raise PolicyError("unexpected active project, packaged or managed configuration layer")
+    user_layer = active.get("user", {})
+    if (user_layer.get("name", {}).get("file") != str(state / "config.toml")
+            or user_layer.get("name", {}).get("profile") is not None
+            or without_tui_state(user_layer.get("config", {}))
+            != without_tui_state(tracked)):
+        raise PolicyError("unexpected user configuration layer")
+    system_layer = active.get("system")
+    if (system_layer is None or system_layer["config"]
+            or system_layer["name"].get("file") != str(SYSTEM_CONFIG / "config.toml")):
+        raise PolicyError("unexpected system configuration layer")
+    effective = resolved["config"]
+    for key in ("approval_policy", "approvals_reviewer", "default_permissions", "allow_login_shell",
+                "projects", "project_root_markers", "web_search", "cli_auth_credentials_store"):
+        if effective.get(key) != expected[key]:
+            raise PolicyError(f"effective {key} differs from the requested policy")
+    if without_unset(effective["permissions"]) != expected["permissions"]:
+        raise PolicyError("effective permission profile differs from Dotmaster")
+    if any(effective["shell_environment_policy"].get(key) != value
+           for key, value in expected["shell_environment_policy"].items()):
+        raise PolicyError("effective shell environment policy differs from Dotmaster")
+    if any(effective["features"].get(key) is not value
+           for key, value in expected["features"].items()):
+        raise PolicyError("effective feature settings differ from Dotmaster")
+    if without_unset(effective.get("mcp_servers") or {}) != expected.get("mcp_servers", {}):
+        raise PolicyError("effective MCP servers differ from the requested policy")
+    if any(effective.get(key) for key in ("sandbox_mode", "sandbox_workspace_write", "plugins", "hooks")):
+        raise PolicyError("legacy sandbox settings, plugins or hooks are active")
+
+
+def without_unset(value):
+    # The app server includes optional fields as null in typed permission profiles.
+    if isinstance(value, dict):
+        return {key: without_unset(item) for key, item in value.items() if item is not None}
+    return value
+
+
+def launch(binary, mode, arguments):
+    home = Path(os.environ["HOME"]).resolve(strict=True)
+    cwd = Path.cwd()
+    roots = [(home / "Projects" / name).resolve() for name in ("Personal", "Work")]
+    live = (home / "Projects/Personal/dotmaster").resolve()
+    project = next((path for path in (cwd, *cwd.parents) if present(path / ".git")), cwd)
+    if cwd.is_relative_to(live) or project.is_relative_to(live):
+        raise PolicyError("launching in the live Dotmaster checkout is blocked")
+    if not any(root in project.parents for root in roots):
+        raise PolicyError("the checkout root must be beneath an approved projects directory")
+
+    state_root = home / ".local/state/dotmaster/codex"
+    state = state_root / ("guarded" if mode == "guarded" else "dev")
+    original_umask = os.umask(0o077)
+    if present(SYSTEM_CONFIG / "requirements.toml"):
+        raise PolicyError("system requirements are present; review the managed policy in your terminal")
+    check_policy_files(SYSTEM_CONFIG)
+    refresh = arguments == ["setup"]
+    lock_home(state, exclusive=refresh or mode == "supervised")
+    prepare_home(state, refresh)
+
+    env = {key: value for key, value in os.environ.items()
+           if key in CLIENT_ENV or key.startswith("LC_")}
+    env.update(HOME=str(home), CODEX_HOME=str(state))
+    uses_github = mode == "supervised" and arguments not in (["setup"], ["--help"], ["--version"])
+    token = github_token(env) if uses_github else ""
+
+    tracked = tomllib.loads((SOURCE / "config.toml").read_text())
+    expected = deepcopy(tracked)
+    expected["projects"] = {str(path): {"trust_level": "untrusted"} for path in {cwd, project}}
+    project_settings = ", ".join(
+        f'{json.dumps(path, ensure_ascii=False)} = {{ trust_level = "untrusted" }}'
+        for path in sorted(expected["projects"])
+    )
+    approval = '"never"'
+    expected["approval_policy"] = "never"
+    if mode == "supervised":
+        granular = SUPERVISED["granular"] | {"mcp_elicitations": bool(token)}
+        expected["approval_policy"] = {"granular": granular}
+        categories = ", ".join(f"{key} = {str(value).lower()}"
+                               for key, value in granular.items())
+        approval = f"{{ granular = {{ {categories} }} }}"
+    options = [
+        "--config", f"projects = {{ {project_settings} }}",
+        "--config", f"approval_policy = {approval}",
+        "--config", 'approvals_reviewer = "user"',
+        "--config", f'default_permissions = "{PROFILE}"',
+    ]
+    if live != home / "Projects/Personal/dotmaster":
+        expected["permissions"][PROFILE]["filesystem"][str(live)] = "deny"
+        options.extend(["--config", f'permissions.{PROFILE}.filesystem = '
+                        f'{{ {json.dumps(str(live), ensure_ascii=False)} = "deny" }}'])
+    if token:
+        options.extend(["--config", GITHUB_MCP])
+        expected.update(tomllib.loads(GITHUB_MCP))
+
+    resolved, requirements = inspect_config(binary, options, env, cwd)
+    validate_config(resolved, requirements, expected, state, tracked)
+    if arguments in (["setup"], ["policy-check"]):
+        print(f"Codex {mode}: {PROFILE}, {approval}, user reviewer, state at {state}")
+        if token:
+            print("GitHub MCP enabled")
+        return
+
+    if token:
+        env[GITHUB_TOKEN] = token
+    if arguments[:1] == ["mcp"]:
+        command = [binary, *options, *arguments]
+    elif arguments[:1] == ["review"]:
+        # Native review uses the non-interactive in-process app server. Its
+        # dispatcher forwards top-level config overrides to that execution path.
+        command = [binary, *options, "review", "--strict-config", *arguments[1:]]
+    else:
+        # Resume takes its own launch options. Pin the cwd and permission settings
+        # so a saved thread cannot supply them through the current-directory picker.
+        resume = arguments[:1] == ["resume"]
+        command = [binary, *(["resume"] if resume else []), "--strict-config",
+                   "--no-daemon", "--cd", str(cwd), *options]
+        if mode != "supervised":
+            command.extend(["--ask-for-approval", "never"])
+        command.extend(arguments[1:] if resume else arguments)
+    os.umask(original_umask)
+    os.execve(binary, command, env)
+
+
+if __name__ == "__main__":
+    try:
+        binary_path, selected_mode, *forwarded = sys.argv[1:]
+        launch(binary_path, selected_mode, forwarded)
+    except (PolicyError, OSError, ValueError, KeyError, TypeError) as error:
+        print(f"codex launcher: {error}", file=sys.stderr)
+        sys.exit(126)
