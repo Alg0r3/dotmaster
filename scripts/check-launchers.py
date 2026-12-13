@@ -8,6 +8,7 @@ import runpy
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Timer
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -182,6 +183,32 @@ class LauncherTests(unittest.TestCase):
                     else:
                         self.assertEqual(options["approval_policy"], "never")
 
+    def link_shared_skills(self):
+        live = self.root / "dotmaster/home/.agents/skills"
+        skills = self.home / ".agents/skills"
+        skills.mkdir(parents=True)
+        names = ("github-issue", "pull-request")
+        for name in names:
+            target = live / name
+            target.mkdir(parents=True)
+            source = REPO / "home/.agents/skills" / name / "SKILL.md"
+            (target / "SKILL.md").write_bytes(source.read_bytes())
+            (skills / name).symlink_to(target, target_is_directory=True)
+        return names
+
+    def test_shared_skill_paths_across_repositories(self):
+        names = self.link_shared_skills()
+        for project in (self.project, self.work):
+            with self.subTest(project=project):
+                _, _, env = self.codex_launch(["dev"], cwd=project)
+                for name in names:
+                    path = Path(env["HOME"]) / ".agents/skills" / name / "SKILL.md"
+                    header, metadata, body = path.read_text().split("---", 2)
+                    self.assertFalse(header.strip())
+                    self.assertIn(f"name: {name}", metadata.splitlines())
+                    self.assertRegex(metadata, r"(?m)^description: \S")
+                    self.assertTrue(body.strip())
+
     def test_codex_review_pins_guarded_policy(self):
         forwarded, options, env = self.codex_launch(["review", "--uncommitted"])
         self.assertEqual(env["CODEX_HOME"], str(self.state / "guarded"))
@@ -332,6 +359,51 @@ class LauncherTests(unittest.TestCase):
         result = self.launch("codex", "dev", "policy-check")
         self.assertEqual(result.returncode, 126)
         self.assertIn("checkout root", result.stderr)
+
+    def test_real_cli_skill_discovery(self):
+        if REAL_CODEX is None:
+            self.skipTest("pass --codex to exercise an installed CLI")
+        names = self.link_shared_skills()
+        _, _, env = self.codex_launch(["dev"])
+        projects = [str(self.project), str(self.work)]
+        command = [REAL_CODEX, "app-server", "--strict-config", "--listen", "stdio://"]
+        with subprocess.Popen(command, cwd=self.project, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as server:
+            def request(method, params, identifier=None):
+                message = {"method": method, "params": params}
+                if identifier is not None:
+                    message["id"] = identifier
+                server.stdin.write(json.dumps(message) + "\n")
+                server.stdin.flush()
+                if identifier is None:
+                    return
+                for line in server.stdout:
+                    reply = json.loads(line)
+                    if reply.get("id") == identifier:
+                        self.assertNotIn("error", reply)
+                        return reply["result"]
+                self.fail(f"Codex stopped before answering {method}")
+
+            timeout = Timer(20, server.kill)
+            timeout.start()
+            try:
+                request("initialize", {"clientInfo": {"name": "dotmaster", "version": "1"}}, 0)
+                request("initialized", {})
+                data = request("skills/list", {"cwds": projects, "forceReload": True}, 1)["data"]
+            finally:
+                timeout.cancel()
+                server.kill()
+
+        self.assertCountEqual([entry["cwd"] for entry in data], projects)
+        for entry in data:
+            with self.subTest(project=entry["cwd"]):
+                enabled = {skill["name"]: skill for skill in entry["skills"] if skill["enabled"]}
+                for name in names:
+                    self.assertIn(name, enabled, entry.get("errors"))
+                    skill = enabled[name]
+                    self.assertEqual(skill["scope"], "user")
+                    expected = self.home / ".agents/skills" / name / "SKILL.md"
+                    self.assertTrue(expected.samefile(skill["path"]), skill["path"])
 
     def test_real_cli_config_resolution(self):
         if REAL_CODEX is None:
