@@ -41,3 +41,62 @@ Inspect the repository, operation and text in that prompt. The token scopes
 which private repositories are reachable across sessions. Publishing branches,
 merging PRs and repository administration are outside this tool list.
 [GitHub MCP server configuration](https://github.com/github/github-mcp-server/blob/main/docs/server-configuration.md) · [Codex MCP approvals](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+
+## Shared issue and pull request skills
+
+The `home` package installs [github-issue](../home/.agents/skills/github-issue/SKILL.md)
+and [pull-request](../home/.agents/skills/pull-request/SKILL.md) as
+[user skills](https://learn.chatgpt.com/docs/build-skills). Keep
+both `~/.agents` and `~/.agents/skills` as real directories so unrelated
+skills stay outside the Stow checkout. Run `make doctor` first. Stop if
+either path is a symlink and review its target. If either directory is
+missing and neither is a symlink, run `mkdir -p ~/.agents/skills` before
+the [Stow preview](../README.md#setup). Review any name conflicts before
+installation. Refresh both [launcher snapshots](agents.md#codex-setup-and-state)
+after deploying the updated global instructions. Both skills share the
+launcher's existing GitHub connection.
+
+| Request | Expected result |
+| --- | --- |
+| `$github-issue Draft a ticket for inconsistent error messages. Don't publish it.` | A draft with a concrete outcome |
+| `$github-issue Create a follow-up issue for the deferred validation work.` | A duplicate check and, if needed, a new issue |
+| `$github-issue Resume #42 and summarise what's left.` | A read-only progress summary |
+| `$github-issue Post the verified test results on #42.` | A progress comment |
+| `$pull-request Open a PR for this branch. It resolves #42.` | A squash-friendly PR linking the issue after checking the diff |
+
+Token detection does not prove access to a particular repository. For example,
+to create tickets in Trame, include Trame in the token's repository selection
+and grant [Issues write access](https://docs.github.com/en/rest/issues/issues#create-an-issue).
+The account also needs access and the repository must have issues enabled.
+
+### Optional GitHub Projects board
+
+The launcher exposes issue and PR tools only. To populate a board without
+giving Codex project permissions, configure GitHub's
+[auto-add workflow](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/adding-items-automatically)
+in the project. Select the repository and filter on `is:issue is:open`.
+New or updated matching issues are added automatically. Add existing tickets
+separately. Check the board directly for placement and status.
+
+### Verify discovery without publishing
+
+From the development checkout in a normal terminal, run the offline check
+before deployment. It asks the installed Codex app server to list enabled
+user skills for two disposable projects with links into a simulated live
+checkout. It needs no sign-in or model turn.
+
+```bash
+python3 scripts/check-launchers.py --codex "$HOME/.local/bin/codex" LauncherTests.test_real_cli_skill_discovery
+```
+
+Discovery alone cannot confirm that a session can use the instructions.
+After deployment, start `codex dev` in two approved checkouts, one at a time.
+Check that both names appear in the skill picker. In each session, try the
+draft example above and `$pull-request Draft a title and body for the current
+branch. Do not publish.` Confirm that Codex can load each skill and that no
+writes are requested. On a branch without changes, expect a report that
+there is nothing to propose.
+
+If a skill is listed but cannot load, check the symlink targets in a normal
+terminal. The sandbox denies reads from the live Dotmaster checkout. Record
+any loading error before relying on the skill. Keep the sandbox policy intact.

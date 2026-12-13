@@ -10,6 +10,8 @@ REAL_TARGET_DIRECTORIES := \
 	$(HOME_TARGET)/.bashrc.d \
 	$(HOME_TARGET)/.local \
 	$(HOME_TARGET)/.claude \
+	$(HOME_TARGET)/.agents \
+	$(HOME_TARGET)/.agents/skills \
 	$(HOME_TARGET)/.codex
 
 CONFIG_PACKAGES := fish starship tmux wezterm
@@ -24,7 +26,7 @@ prepare-targets:
 			echo "It must be a real directory before running stow."; \
 			exit 1; \
 		fi; \
-		mkdir --parents "$$target_directory"; \
+		mkdir --parents "$$target_directory" || exit 1; \
 	done
 
 .PHONY: check-targets

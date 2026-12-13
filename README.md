@@ -121,5 +121,5 @@ Run the launchers from a project under `~/Projects/Personal` or
 | `claude` | Start Claude Code |
 
 - [Agent launchers](docs/agents.md) covers setup, sign-in, permissions and examples.
-- [GitHub MCP](docs/github-mcp.md) explains how to store a token in the Fedora desktop keyring for supervised sessions.
+- [GitHub MCP](docs/github-mcp.md) covers Fedora keyring setup and the shared `$github-issue` and `$pull-request` skills.
 - [Fedora verification](docs/verification.md) covers launcher tests, sandbox checks, deployment and rollback.
