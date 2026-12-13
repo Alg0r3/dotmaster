@@ -30,6 +30,7 @@ XDG_CONFIG_HOME = "include"
 XDG_DATA_HOME = "include"
 XDG_CACHE_HOME = "include"
 GITHUB_MCP_TOKEN = "exclude"
+XAUTHORITY = "exclude"
 
 [permissions.workspace-safe]
 description = "Workspace edit mode with secret-deny rules and no command network."

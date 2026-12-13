@@ -459,6 +459,19 @@ class LauncherTests(unittest.TestCase):
             detect.return_value = subprocess.CompletedProcess([], 0, "kvm\n")
             self.assertTrue(enabled(marker, 1000))
 
+    def test_xauthority_reaches_client_and_is_excluded_from_shell_policy(self):
+        display = {"DISPLAY": ":42", "XAUTHORITY": "/synthetic/display authority"}
+        for mode in (["dev"], ["dev", "resume"], ["inspect"], ["dev", "--unattended"]):
+            with self.subTest(mode=mode):
+                args, _, env = self.codex_launch(mode, extra_env=display)
+                self.assertEqual(env["DISPLAY"], display["DISPLAY"])
+                self.assertEqual(env["XAUTHORITY"], display["XAUTHORITY"])
+                self.assertNotIn(display["XAUTHORITY"], " ".join(args))
+                snapshot = (Path(env["CODEX_HOME"]) / "config.toml").read_text()
+                self.assertNotIn(display["XAUTHORITY"], snapshot)
+                filters = tomllib.loads(snapshot)["shell_environment_policy"]["filters"]
+                self.assertEqual(filters["XAUTHORITY"], "exclude")
+
     def test_only_dev_inherits_docker_targets(self):
         keys = runpy.run_path(str(SHIMS / "codex-policy.py"))["DEV_TARGET_ENV"]
         targets = {key: "synthetic" for key in keys}

@@ -357,6 +357,9 @@ def launch(binary, mode, arguments):
         if mode != "supervised":
             command.extend(["--ask-for-approval", "never"])
         command.extend(arguments[1:] if resume else arguments)
+    # The TUI needs the X11 authority path for image paste on XWayland.
+    if "XAUTHORITY" in os.environ:
+        env["XAUTHORITY"] = os.environ["XAUTHORITY"]
     os.umask(original_umask)
     os.execve(binary, command, env)
 
