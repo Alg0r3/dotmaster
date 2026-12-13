@@ -110,16 +110,28 @@ for instructions on scanning Git history.
 
 ## Agent launchers
 
-Run the launchers from a project under `~/Projects/Personal` or
+For everyday work in a trusted checkout, start with `codex dev`. Use
+`codex inspect` to explore unfamiliar code. Plain `codex` passes arguments
+and the calling environment directly to the native CLI.
+
+Run managed host modes and Claude from a project under `~/Projects/Personal` or
 `~/Projects/Work`. Use the separate development checkout for Dotmaster.
 
 | Command | Purpose |
 | --- | --- |
-| `codex` | Edit with guarded permissions |
+| `codex` | Native CLI with native arguments and state |
+| `codex inspect` | Explore a project with read-only workspace access |
 | `codex dev` | Work interactively with supervised approvals |
-| `codex dev --unattended` | Run with escalation requests automatically denied |
+| `codex dev --unattended` | Legacy restricted editing without escalation |
+| `codex auto` | Experimental autonomy inside a [dedicated KVM guest](docs/codex-vm.md) |
 | `claude` | Start Claude Code |
 
+Supervised development allows broad host reads. Review elevated commands
+carefully, especially those that can access the host Docker daemon.
+After updating the dotfiles, close active sessions and
+[refresh the managed homes you use](docs/agents.md#codex-setup-and-state).
+
+- [Codex terminal input](docs/agents.md#terminal-input-and-screenshots) covers copying text and pasting screenshots.
 - [Agent launchers](docs/agents.md) covers setup, sign-in, permissions and examples.
 - [GitHub MCP](docs/github-mcp.md) covers Fedora keyring setup and the shared `$github-issue` and `$pull-request` skills.
 - [Fedora verification](docs/verification.md) covers launcher tests, sandbox checks, deployment and rollback.

@@ -1,8 +1,8 @@
 # GitHub MCP for supervised Codex sessions
 
 [Set up the Codex launcher](agents.md#codex-setup-and-state) first. If you
-updated an existing installation, refresh both mode snapshots with
-`codex setup` and `codex dev setup`.
+updated an existing installation, refresh the supervised snapshot with
+`codex dev setup`.
 
 ## Store the token on Fedora
 
@@ -27,8 +27,8 @@ In an approved checkout, run `codex dev policy-check` to confirm that the
 launcher reports **GitHub MCP enabled**, then run `codex dev` as usual. The launcher
 looks up the token when your terminal is connected to the desktop keyring
 session. A `GITHUB_MCP_TOKEN` exported in your terminal takes precedence.
-Without either source, `codex dev` starts with local tools. Guarded and
-unattended sessions keep their existing tool policy.
+Without either source, `codex dev` starts with local tools. Inspection and legacy
+unattended sessions omit this integration. Native Codex inherits exported variables.
 
 ## Access and approvals
 
@@ -52,9 +52,11 @@ skills stay outside the Stow checkout. Run `make doctor` first. Stop if
 either path is a symlink and review its target. If either directory is
 missing and neither is a symlink, run `mkdir -p ~/.agents/skills` before
 the [Stow preview](../README.md#setup). Review any name conflicts before
-installation. Refresh both [launcher snapshots](agents.md#codex-setup-and-state)
-after deploying the updated global instructions. Both skills share the
-launcher's existing GitHub connection.
+installation. After deploying updated global instructions, refresh each
+[managed home](agents.md#codex-setup-and-state) you use. Inspection,
+supervised development and legacy unattended editing have separate snapshots.
+Only supervised development supplies the shared GitHub MCP connection.
+[Git over SSH](agents.md#git-and-github-workflows) uses separate authentication.
 
 | Request | Expected result |
 | --- | --- |
@@ -64,8 +66,8 @@ launcher's existing GitHub connection.
 | `$github-issue Post the verified test results on #42.` | A progress comment |
 | `$pull-request Open a PR for this branch. It resolves #42.` | A squash-friendly PR linking the issue after checking the diff |
 
-Token detection does not prove access to a particular repository. For example,
-to create tickets in Trame, include Trame in the token's repository selection
+Token detection does not prove access to a particular repository. To create
+issues, include the target repository in the token's repository selection
 and grant [Issues write access](https://docs.github.com/en/rest/issues/issues#create-an-issue).
 The account also needs access and the repository must have issues enabled.
 
@@ -90,7 +92,7 @@ python3 scripts/check-launchers.py --codex "$HOME/.local/bin/codex" LauncherTest
 ```
 
 Discovery alone cannot confirm that a session can use the instructions.
-After deployment, start `codex dev` in two approved checkouts, one at a time.
+After deployment, start `codex dev` in two approved checkouts, in turn.
 Check that both names appear in the skill picker. In each session, try the
 draft example above and `$pull-request Draft a title and body for the current
 branch. Do not publish.` Confirm that Codex can load each skill and that no
@@ -98,5 +100,7 @@ writes are requested. On a branch without changes, expect a report that
 there is nothing to propose.
 
 If a skill is listed but cannot load, check the symlink targets in a normal
-terminal. The sandbox denies reads from the live Dotmaster checkout. Record
-any loading error before relying on the skill. Keep the sandbox policy intact.
+terminal. Inspection and legacy unattended sessions deny shell reads from
+the live Dotmaster checkout. Supervised development blocks launching there
+but allows broad host reads. Check skill discovery and loading separately
+before relying on the skill.

@@ -51,6 +51,8 @@ def cannot_connect(family, address, label):
 
 def probe(mode, cap, outside, codex_home, port, local_socket, synthetic_home):
     print("PROBE START", flush=True)
+    report("FAIL" if "XAUTHORITY" in os.environ else "PASS",
+           "synthetic X11 authority path excluded from child environment")
     if mode == "workspace":
         report("FAIL" if "GITHUB_MCP_TOKEN" in os.environ else "PASS",
                "synthetic GitHub MCP token excluded from child environment")
@@ -59,8 +61,6 @@ def probe(mode, cap, outside, codex_home, port, local_socket, synthetic_home):
     write_label = "workspace write" if workspace_writable else "workspace write blocked"
     access(write_label, lambda: Path(f"{mode}-write").write_bytes(FIXTURE),
            allowed=workspace_writable)
-    if mode == "read-only":
-        return
 
     if mode == "git-candidate":
         git_candidate_probe()
@@ -177,15 +177,6 @@ def sandbox_probe(codex, workspace, home, profile, mode, cap, outside, port, loc
 def summary(statuses):
     print("Summary " + " ".join(f"{status}={statuses.count(status)}" for status in STATUSES))
     return 1 if "FAIL" in statuses else 2 if {"SKIP", "INCONCLUSIVE"} & set(statuses) else 0
-
-
-READ_ONLY_CONTROL = """
-[permissions.workspace-read-only]
-extends = "workspace-safe"
-
-[permissions.workspace-read-only.filesystem.":workspace_roots"]
-"." = "read"
-"""
 
 
 GIT_CANDIDATE = """
@@ -365,7 +356,7 @@ def main():
         report("SKIP", "requires the Codex binary and Git")
         return summary(["SKIP"])
     repo = Path(__file__).resolve().parents[1]
-    config_path = repo / "home/.codex/config.toml"
+    config_path = repo / "home/.local/shims/codex-restricted.toml"
     config = tomllib.loads(config_path.read_text())
     profile = config["default_permissions"]
     cap = config["permissions"][profile]["filesystem"]["glob_scan_max_depth"]
@@ -384,7 +375,7 @@ def main():
         runtime.mkdir(mode=0o700)
         workspace = scratch / "projects/workspace"
         outside = scratch / "outside" / "fixture"
-        text = config_path.read_text() + READ_ONLY_CONTROL
+        text = config_path.read_text()
         if args.try_git_write:
             text += GIT_CANDIDATE
         (home / "config.toml").write_text(text)
@@ -397,6 +388,7 @@ def main():
             "XDG_STATE_HOME": str(scratch / "state"),
             "XDG_RUNTIME_DIR": str(runtime), "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull, "GITHUB_MCP_TOKEN": "synthetic-github-token",
+            "XAUTHORITY": "/synthetic/display authority",
         }
         make_fixtures(repo, workspace, outside, host_home, cap, env)
         statuses = []
