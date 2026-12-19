@@ -44,6 +44,14 @@ check-targets:
 		fi; \
 	done
 
+.PHONY: codex-hooks
+codex-hooks: ## Regenerate the shared Codex manifest from the hook configuration.
+	@set -eu; \
+	output=$$(mktemp home/.codex/hooks.json.XXXXXXXX); \
+	trap 'rm -f "$$output"' EXIT; \
+	python3 -I home/.local/shims/codex-policy.py --render-hooks > "$$output"; \
+	mv "$$output" home/.codex/hooks.json
+
 .PHONY: dry-run
 dry-run: check-targets ## Preview Stow symlink changes without applying them.
 	$(STOW) --simulate --verbose --restow --target="$(CONFIG_TARGET)" $(CONFIG_PACKAGES)
