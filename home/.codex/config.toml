@@ -1,3 +1,6 @@
 # Native Codex defaults. Named Dotmaster modes use their own configuration.
 sandbox_mode = "workspace-write"
 approval_policy = "on-request"
+
+[projects."/home/tahitala/Projects/Personal/trame"]
+trust_level = "trusted"
