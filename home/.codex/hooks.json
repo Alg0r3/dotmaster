@@ -6,10 +6,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 -I -c '\"\"\"Embedded in the reviewed Codex hook command. Reads the event on stdin.\"\"\"\nimport hashlib\nimport os\nfrom pathlib import Path\nimport sys\n\n# Impeccable 0.1.51, Linux x64. Review the engine before updating this pin.\nexpected = \"0354725e3ddf16801514decb27d0a21d41c2451b524608065f07689cfa57c3d8\"\nhome = Path.home()\nif Path.cwd() != home / \"Projects/Personal/trame\":\n    sys.exit(0)\n\nlauncher, action = sys.argv[1:]\nif action != \"hook\":\n    sys.exit(\"Only Impeccable hook events are supported\")\nengine = Path(launcher).parent / \"bin/linux-x64/impeccable\"\ntry:\n    with engine.open(\"rb\") as binary:\n        if hashlib.file_digest(binary, \"sha256\").hexdigest() != expected:\n            sys.exit(\"Impeccable engine changed. Review the update in Dotmaster.\")\n        # Execute the same open file and keep client credentials out of the engine.\n        os.execve(binary.fileno(), [str(engine), action], {\"HOME\": str(home), \"PATH\": os.defpath})\nexcept OSError as error:\n    sys.exit(f\"Impeccable hook unavailable: {error}\")\n' \"$HOME/.agents/skills/impeccable/scripts/impeccable\" hook",
-            "commandWindows": "cmd /d /c echo Dotmaster requires Linux x64 and cannot run \"%USERPROFILE%\\.agents\\skills\\impeccable\\scripts\\impeccable.cmd\" hook 1>&2 & exit /b 1",
+            "command": "[ \"$(pwd -P)\" != \"$HOME/Projects/Personal/trame\" ] || /usr/bin/env -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$HOME/.agents/skills/impeccable/scripts/impeccable\" hook",
             "timeout": 5,
-            "statusMessage": "Checking UI changes"
+            "statusMessage": "Checking UI changes",
+            "commandWindows": "cmd /c if /I \"%CD%\"==\"%USERPROFILE%\\Projects\\Personal\\trame\" if exist \"%USERPROFILE%\\.agents\\skills\\impeccable\\scripts\\impeccable.cmd\" \"%USERPROFILE%\\.agents\\skills\\impeccable\\scripts\\impeccable.cmd\" hook"
           }
         ]
       }
@@ -19,10 +19,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 -I -c '\"\"\"Embedded in the reviewed Codex hook command. Reads the event on stdin.\"\"\"\nimport hashlib\nimport os\nfrom pathlib import Path\nimport sys\n\n# Impeccable 0.1.51, Linux x64. Review the engine before updating this pin.\nexpected = \"0354725e3ddf16801514decb27d0a21d41c2451b524608065f07689cfa57c3d8\"\nhome = Path.home()\nif Path.cwd() != home / \"Projects/Personal/trame\":\n    sys.exit(0)\n\nlauncher, action = sys.argv[1:]\nif action != \"hook\":\n    sys.exit(\"Only Impeccable hook events are supported\")\nengine = Path(launcher).parent / \"bin/linux-x64/impeccable\"\ntry:\n    with engine.open(\"rb\") as binary:\n        if hashlib.file_digest(binary, \"sha256\").hexdigest() != expected:\n            sys.exit(\"Impeccable engine changed. Review the update in Dotmaster.\")\n        # Execute the same open file and keep client credentials out of the engine.\n        os.execve(binary.fileno(), [str(engine), action], {\"HOME\": str(home), \"PATH\": os.defpath})\nexcept OSError as error:\n    sys.exit(f\"Impeccable hook unavailable: {error}\")\n' \"$HOME/.agents/skills/impeccable/scripts/impeccable\" hook",
-            "commandWindows": "cmd /d /c echo Dotmaster requires Linux x64 and cannot run \"%USERPROFILE%\\.agents\\skills\\impeccable\\scripts\\impeccable.cmd\" hook 1>&2 & exit /b 1",
+            "command": "[ \"$(pwd -P)\" != \"$HOME/Projects/Personal/trame\" ] || /usr/bin/env -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$HOME/.agents/skills/impeccable/scripts/impeccable\" hook",
             "timeout": 30,
-            "statusMessage": "Design deep pass"
+            "statusMessage": "Design deep pass",
+            "commandWindows": "cmd /c if /I \"%CD%\"==\"%USERPROFILE%\\Projects\\Personal\\trame\" if exist \"%USERPROFILE%\\.agents\\skills\\impeccable\\scripts\\impeccable.cmd\" \"%USERPROFILE%\\.agents\\skills\\impeccable\\scripts\\impeccable.cmd\" hook"
           }
         ]
       }

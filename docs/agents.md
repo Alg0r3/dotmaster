@@ -80,13 +80,13 @@ enable hooks. Other directories, including subdirectories and separate
 worktrees, keep the default disabled. All supervised sessions use the same
 development home and history. Inspection and unattended homes reject manifests.
 Stow links `home/.codex/hooks.json` into the default native Codex home.
-Native Codex registers these commands across projects. The runner exits
+Native Codex registers these commands across projects. The commands skip Impeccable
 outside the physical Trame root. Native and supervised trust are separate.
 
 After deployment, close development sessions. From Trame run `codex dev setup`,
-`codex dev policy-check`, then `codex dev`. Setup refreshes the generated
+`codex dev policy-check`, then `codex dev`. Setup copies the Stow-managed
 manifest and resets saved trust. Open `/hooks` and review `PostToolUse` and
-`Stop` against `home/.local/shims/codex-impeccable.py`. Trust each command
+`Stop` against `home/.codex/hooks.json`. Trust each command
 only after review. Repeat the review in plain `codex` if you use it.
 The launcher never grants trust.
 
@@ -94,29 +94,11 @@ Codex passes patch events and end-of-turn events automatically. Edits via
 shell commands do not produce patch events. Review rendered screens even
 when the detector is silent. Hooks can run outside the workspace sandbox.
 
-The commands embed the runner and a Linux x64 engine digest. Impeccable
-0.1.51 checks the edit matcher and both launcher paths when detecting hooks.
-The Linux command takes the launcher path to locate its sibling engine.
-Windows has no reviewed engine and returns an unsupported platform error.
-Both native and supervised commands use the same generator. They use the
-installed Linux engine directly with only HOME and PATH, without downloading a
-replacement. Missing or changed engines stop the check. Review the release
-and verify its checksum independently before updating the pin, deploying,
-refreshing the snapshot and reviewing the new commands. Check trust again
-after setup. The runner depends on the local Python installation and OS.
-
-Regenerate the native manifest from the development checkout after a reviewed
-runner or generator change. The launcher tests compare the two manifests.
-
-```bash
-python3 - <<'PYTHON'
-from pathlib import Path
-import runpy
-
-policy = runpy.run_path("home/.local/shims/codex-policy.py")
-Path("home/.codex/hooks.json").write_bytes(policy["impeccable_manifest"]())
-PYTHON
-```
+Both modes call the official launcher at
+`~/.agents/skills/impeccable/scripts/impeccable`. On Linux the hook passes
+only HOME and a system PATH to the launcher. Impeccable manages its engine
+and may download a replacement. Review skill updates separately. An update
+can change the executable without changing the command trusted in Codex.
 
 ## Enforcement and approvals
 

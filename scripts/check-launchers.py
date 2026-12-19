@@ -1,7 +1,6 @@
 """Test launcher policy and argument handling with disposable Codex homes."""
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -366,25 +365,21 @@ class LauncherTests(unittest.TestCase):
         manifest.symlink_to(config)
         self.assertEqual(self.launch("codex", "dev", "setup").returncode, 126)
 
-    def test_hook_runner_rejects_changed_engine_and_skips_other_projects(self):
+    def test_hooks_only_invoke_the_launcher_at_the_trame_root(self):
         trame = self.root / "trame"
-        (trame / ".git").mkdir(parents=True)
-        self.codex_launch(["dev"], cwd=trame)
-        hooks = json.loads((self.state / "dev/hooks.json").read_text())["hooks"]
-        engine = self.home / ".agents/skills/impeccable/scripts/bin/linux-x64/impeccable"
-        engine.parent.mkdir(parents=True)
-        engine.write_text("#!/bin/sh\nexit 0\n")
-        engine.chmod(0o700)
+        (trame / "src").mkdir(parents=True)
+        launcher = self.home / ".agents/skills/impeccable/scripts/impeccable"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text('#!/bin/sh\ntest "$1" = hook && test -z "$IMPECCABLE_BIN" && cat\n')
+        launcher.chmod(0o700)
+        hooks = json.loads((REPO / "home/.codex/hooks.json").read_text())["hooks"]
         for groups in hooks.values():
             command = groups[0]["hooks"][0]["command"]
-            for cwd in (self.work, trame):
-                result = subprocess.run(command, cwd=cwd, shell=True, text=True,
-                                        env={"HOME": str(self.home)}, capture_output=True)
-                if cwd == trame:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("engine changed", result.stderr)
-                else:
-                    self.assertEqual(result.returncode, 0, result.stderr)
+            for cwd in (self.work, trame / "src", trame):
+                result = subprocess.run(command, cwd=cwd, shell=True, text=True, input="event",
+                                        env={"HOME": str(self.home), "IMPECCABLE_BIN": "synthetic"},
+                                        capture_output=True, check=True)
+                self.assertEqual(result.stdout, "event" if cwd == trame else "")
 
     def test_retire_managed_hooks(self):
         self.codex_launch(["dev"])
@@ -405,17 +400,14 @@ class LauncherTests(unittest.TestCase):
 
     def test_impeccable_integration(self):
         if IMPECCABLE is None:
-            self.skipTest("pass --impeccable to check the pinned Linux engine")
-        runner = (SHIMS / "codex-impeccable.py").read_text()
-        with IMPECCABLE.open("rb") as binary:
-            digest = hashlib.file_digest(binary, "sha256").hexdigest()
-        self.assertIn(f'expected = "{digest}"', runner)
+            self.skipTest("pass --impeccable to check the official launcher")
         trame = self.root / "trame"
         (trame / ".git").mkdir(parents=True)
         self.codex_launch(["dev"], cwd=trame)
-        engine = self.home / ".agents/skills/impeccable/scripts/bin/linux-x64/impeccable"
-        engine.parent.mkdir(parents=True)
-        engine.symlink_to(IMPECCABLE)
+        # Keep the launcher's sibling engine and version files accessible.
+        scripts = self.home / ".agents/skills/impeccable/scripts"
+        scripts.parent.mkdir(parents=True)
+        scripts.symlink_to(IMPECCABLE.parent, target_is_directory=True)
         native = self.home / ".codex"
         native.mkdir()
         (native / "hooks.json").symlink_to(REPO / "home/.codex/hooks.json")
@@ -424,7 +416,7 @@ class LauncherTests(unittest.TestCase):
                 env = {"HOME": str(self.home), "CODEX_HOME": str(state), "PATH": os.defpath}
                 for args, expected in ((["hooks", "status"], "wiring .agents: wired"),
                                        (["context"], "RESOLVED_CONTEXT")):
-                    result = subprocess.run([engine, *args], env=env, cwd=trame, text=True,
+                    result = subprocess.run([IMPECCABLE, *args], env=env, cwd=trame, text=True,
                                             capture_output=True, check=True, timeout=10)
                     self.assertIn(expected, result.stdout)
                     self.assertNotIn("MANUAL_DETECTOR_REQUIRED", result.stdout)
@@ -815,7 +807,7 @@ class LauncherTests(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex", type=Path, help="also check a real Codex binary without signing in")
-    parser.add_argument("--impeccable", type=Path, help="check the installed Linux x64 engine")
+    parser.add_argument("--impeccable", type=Path, help="check the installed Impeccable launcher")
     options, remaining = parser.parse_known_args()
     if options.impeccable is not None:
         IMPECCABLE = options.impeccable.resolve(strict=True)

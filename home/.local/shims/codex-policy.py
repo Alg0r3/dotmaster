@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import signal
 import stat
 import subprocess
@@ -94,25 +93,6 @@ def lock_home(state, exclusive):
     os.set_inheritable(descriptor, True)
 
 
-def impeccable_manifest():
-    # Embed the code so a change to the runner or pin requires fresh Codex trust.
-    runner = Path(__file__).with_name("codex-impeccable.py").read_text()
-    command = shlex.join(["/usr/bin/python3", "-I", "-c", runner])
-    # Impeccable 0.1.51 expects its launcher paths and standard edit matcher.
-    # The Linux runner uses the path to locate the engine. Windows has no reviewed pin.
-    command += ' "$HOME/.agents/skills/impeccable/scripts/impeccable" hook'
-    windows = (r'cmd /d /c echo Dotmaster requires Linux x64 and cannot run '
-               r'"%USERPROFILE%\.agents\skills\impeccable\scripts\impeccable.cmd" hook 1>&2 & exit /b 1')
-    handler = {"type": "command", "command": command, "commandWindows": windows}
-    hooks = {
-        "PostToolUse": [{"matcher": "Edit|Write|apply_patch", "hooks": [
-            dict(handler, timeout=5, statusMessage="Checking UI changes")
-        ]}],
-        "Stop": [{"hooks": [dict(handler, timeout=30, statusMessage="Design deep pass")]}],
-    }
-    return json.dumps({"hooks": hooks}, indent=2).encode() + b"\n"
-
-
 def hook_preferences(hooks, state):
     # Codex stores per-command /hooks decisions alongside inline hook definitions.
     if not isinstance(hooks, dict) or set(hooks) != {"state"}:
@@ -164,7 +144,7 @@ def prepare_home(state, refresh, template):
     check_policy_files(state, supervised=supervised)
     files = {"config.toml": template.read_bytes(), "AGENTS.md": (SOURCE / "AGENTS.md").read_bytes()}
     if supervised:
-        files["hooks.json"] = impeccable_manifest()
+        files["hooks.json"] = (SOURCE / "hooks.json").read_bytes()
     for name, source in files.items():
         target = state / name
         exists = present(target)

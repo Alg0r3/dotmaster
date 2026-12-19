@@ -22,11 +22,11 @@ shell with Bash syntax for the examples below.
 python3 scripts/check-launchers.py --codex "$HOME/.local/bin/codex"
 ```
 
-For changes to the Trame integration, add the pinned engine to the checks.
+For changes to the Trame integration, test with the installed launcher.
 
 ```bash
 python3 scripts/check-launchers.py --codex "$HOME/.local/bin/codex" \
-  --impeccable "$HOME/.agents/skills/impeccable/scripts/bin/linux-x64/impeccable"
+  --impeccable "$HOME/.agents/skills/impeccable/scripts/impeccable"
 ```
 
 The integration test uses disposable homes and synthetic CSS. It checks
@@ -341,7 +341,7 @@ Review the launcher, configuration resolution and runtime results independently
 before deployment. Bring the reviewed changes into the human-maintained Stow
 checkout. Preserve any pre-existing untracked `home/.codex/hooks.json`
 outside the Stow package before bringing in the reviewed manifest. Check
-that the native link will use the generated, pinned commands. Run
+that the native link will use the reviewed launcher commands. Run
 `make doctor` and `make dry-run` there, and verify the target
 paths before applying the existing `make install` workflow. Close managed sessions,
 then switch to an eligible project directory. Follow the
