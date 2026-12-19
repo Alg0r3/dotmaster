@@ -133,5 +133,6 @@ After updating the dotfiles, close active sessions and
 
 - [Codex terminal input](docs/agents.md#terminal-input-and-screenshots) covers copying text and pasting screenshots.
 - [Agent launchers](docs/agents.md) covers setup, sign-in, permissions and examples.
+- [Project hooks](docs/agents.md#project-hooks) explains how to enable, add and disable hooks per project.
 - [GitHub MCP](docs/github-mcp.md) covers Fedora keyring setup and the shared `$github-issue` and `$pull-request` skills.
 - [Fedora verification](docs/verification.md) covers launcher tests, sandbox checks, deployment and rollback.

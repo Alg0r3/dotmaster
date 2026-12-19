@@ -22,7 +22,13 @@ shell with Bash syntax for the examples below.
 python3 scripts/check-launchers.py --codex "$HOME/.local/bin/codex"
 ```
 
-For changes to the Trame integration, test with the installed launcher.
+When changing hook configuration, run `make codex-hooks` before the suite.
+Check the generated diff, including the directory guards. The suite exercises
+two integrations, shared events, opt-in and trust in disposable homes.
+With `--codex` it also verifies that an unknown event, a mistyped timeout
+and a malformed matcher leave the previous manifest intact.
+
+For changes to the Impeccable integration, test with the installed launcher.
 
 ```bash
 python3 scripts/check-launchers.py --codex "$HOME/.local/bin/codex" \

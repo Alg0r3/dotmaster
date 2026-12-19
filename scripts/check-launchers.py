@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -344,12 +345,83 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.launch("codex", "dev", "setup").returncode, 0)
         self.codex_launch(["dev", "--unattended"])
 
+    def configure_hooks(self, definitions):
+        # Isolate launcher configuration from the developer's actual integrations.
+        shims = self.home / ".local/shims"
+        shims.mkdir(parents=True)
+        for name in ("codex", "codex-policy.py", "ai-launcher.bash", "codex-dev.toml"):
+            shutil.copy(SHIMS / name, shims / name)
+        (self.shims / "codex").unlink()
+        (self.shims / "codex").symlink_to(shims / "codex")
+        source = self.home / ".codex"
+        source.mkdir()
+        (source / "AGENTS.md").write_text("Synthetic instructions")
+        (shims / "codex-hooks.toml").write_text(definitions)
+        _, rendered = runpy.run_path(str(shims / "codex-policy.py"))["hook_config"]()
+        (source / "hooks.json").write_bytes(rendered)
+        return json.loads(rendered)["hooks"]
+
+    def test_project_scoped_integrations(self):
+        hooks = self.configure_hooks("""
+[hooks.first]
+projects = ["~/Projects/Personal/project with spaces", "~/Projects/Personal/another"]
+command = "echo first"
+[hooks.first.events.Stop]
+
+[hooks.second]
+projects = ["~/Projects/Work/project"]
+command = "echo second"
+[hooks.second.events.Stop]
+[hooks.second.events.SessionStart]
+matcher = "startup"
+""")
+        another = self.root / "another"
+        (another / ".git").mkdir(parents=True)
+        for cwd, expected in ((self.project, "first"), (another, "first"),
+                              (self.work, "second"), (self.root, "")):
+            output = ""
+            for group in hooks["Stop"]:
+                result = subprocess.run(group["hooks"][0]["command"], shell=True, cwd=cwd,
+                                        env={"HOME": str(self.home)}, text=True,
+                                        capture_output=True, check=True)
+                output += result.stdout.strip()
+            self.assertEqual(output, expected)
+        self.codex_launch(["dev"])
+        state = self.state / "dev"
+        config = state / "config.toml"
+        with config.open("a") as stream:
+            for key in ("stop:1:0", "session_start:0:0"):
+                stream.write(f'\n[hooks.state."{state}/hooks.json:{key}"]\nenabled = false\n')
+        self.codex_launch(["dev"], cwd=self.work)
+        with config.open("a") as stream:
+            stream.write(f'\n[hooks.state."{state}/hooks.json:stop:2:0"]\nenabled = true\n')
+        self.assertEqual(self.launch("codex", "dev").returncode, 126)
+
+    def test_hook_configuration_fails_closed(self):
+        self.configure_hooks("[hooks]\n")
+        _, options, _ = self.codex_launch(["dev"])
+        self.assertFalse(options.get("features", {}).get("hooks", False))
+        (self.home / ".codex/hooks.json").write_text("{}")
+        result = self.launch("codex", "dev", "setup")
+        self.assertIn("regenerate", result.stderr)
+        self.assertEqual(result.returncode, 126)
+        for path in ("~/Projects/Work/../Personal", "~/Projects/Work/*", "/tmp/example"):
+            (self.home / ".local/shims/codex-hooks.toml").write_text(
+                f'[hooks.example]\nprojects = ["{path}"]\ncommand = "true"\n[hooks.example.events.Stop]\n')
+            result = self.launch("codex", "dev", "setup")
+            self.assertEqual(result.returncode, 126)
+            self.assertIn("invalid project path", result.stderr)
+
     def test_supervised_hook_manifest_and_trust(self):
+        self.configure_hooks("""
+[hooks.fixture]
+projects = ["~/Projects/Work/project"]
+command = "echo fixture"
+[hooks.fixture.events.Stop]
+""")
         self.codex_launch(["dev"])
         manifest = self.state / "dev/hooks.json"
-        self.assertEqual(manifest.read_bytes(), (REPO / "home/.codex/hooks.json").read_bytes())
-        hooks = json.loads(manifest.read_text())["hooks"]
-        self.assertEqual(set(hooks), {"PostToolUse", "Stop"})
+        self.assertEqual(manifest.read_bytes(), (self.home / ".codex/hooks.json").read_bytes())
         config = manifest.with_name("config.toml")
         with config.open("a") as stream:
             stream.write(f'\n[hooks.state."{manifest}:stop:0:0"]\n'
@@ -365,21 +437,36 @@ class LauncherTests(unittest.TestCase):
         manifest.symlink_to(config)
         self.assertEqual(self.launch("codex", "dev", "setup").returncode, 126)
 
-    def test_hooks_only_invoke_the_launcher_at_the_trame_root(self):
-        trame = self.root / "trame"
-        (trame / "src").mkdir(parents=True)
+    def impeccable_groups(self, hooks):
+        for event in ("PostToolUse", "Stop"):
+            matches = [group for group in hooks[event]
+                       if "/impeccable/scripts/impeccable" in group["hooks"][0]["command"]]
+            self.assertEqual(len(matches), 1)
+            yield matches[0]
+
+    def impeccable_project(self):
+        policy = runpy.run_path(str(SHIMS / "codex-policy.py"))
+        policy["hook_config"]()  # Validate paths before creating the fixture.
+        integrations = tomllib.loads((SHIMS / "codex-hooks.toml").read_text())["hooks"]
+        if "impeccable" not in integrations:
+            self.skipTest("Impeccable is not configured")
+        return self.home / integrations["impeccable"]["projects"][0][2:]
+
+    def test_impeccable_launcher_scope(self):
+        root = self.impeccable_project()
+        (root / "src").mkdir(parents=True, exist_ok=True)
         launcher = self.home / ".agents/skills/impeccable/scripts/impeccable"
         launcher.parent.mkdir(parents=True)
         launcher.write_text('#!/bin/sh\ntest "$1" = hook && test -z "$IMPECCABLE_BIN" && cat\n')
         launcher.chmod(0o700)
         hooks = json.loads((REPO / "home/.codex/hooks.json").read_text())["hooks"]
-        for groups in hooks.values():
-            command = groups[0]["hooks"][0]["command"]
-            for cwd in (self.work, trame / "src", trame):
+        for group in self.impeccable_groups(hooks):
+            command = group["hooks"][0]["command"]
+            for cwd in (self.outside, root / "src", root):
                 result = subprocess.run(command, cwd=cwd, shell=True, text=True, input="event",
                                         env={"HOME": str(self.home), "IMPECCABLE_BIN": "synthetic"},
                                         capture_output=True, check=True)
-                self.assertEqual(result.stdout, "event" if cwd == trame else "")
+                self.assertEqual(result.stdout, "event" if cwd == root else "")
 
     def test_retire_managed_hooks(self):
         self.codex_launch(["dev"])
@@ -401,9 +488,9 @@ class LauncherTests(unittest.TestCase):
     def test_impeccable_integration(self):
         if IMPECCABLE is None:
             self.skipTest("pass --impeccable to check the official launcher")
-        trame = self.root / "trame"
-        (trame / ".git").mkdir(parents=True)
-        self.codex_launch(["dev"], cwd=trame)
+        project = self.impeccable_project()
+        (project / ".git").mkdir(parents=True, exist_ok=True)
+        self.codex_launch(["dev"], cwd=project)
         # Keep the launcher's sibling engine and version files accessible.
         scripts = self.home / ".agents/skills/impeccable/scripts"
         scripts.parent.mkdir(parents=True)
@@ -416,21 +503,21 @@ class LauncherTests(unittest.TestCase):
                 env = {"HOME": str(self.home), "CODEX_HOME": str(state), "PATH": os.defpath}
                 for args, expected in ((["hooks", "status"], "wiring .agents: wired"),
                                        (["context"], "RESOLVED_CONTEXT")):
-                    result = subprocess.run([IMPECCABLE, *args], env=env, cwd=trame, text=True,
+                    result = subprocess.run([IMPECCABLE, *args], env=env, cwd=project, text=True,
                                             capture_output=True, check=True, timeout=10)
                     self.assertIn(expected, result.stdout)
                     self.assertNotIn("MANUAL_DETECTOR_REQUIRED", result.stdout)
                 hooks = json.loads((state / "hooks.json").read_text())["hooks"]
                 css = ".sample {background: linear-gradient(red,blue); background-clip:text; color:transparent;}"
                 name = f"{state.name}.css"
-                (trame / name).write_text(css)
+                (project / name).write_text(css)
                 patch = f"*** Begin Patch\n*** Add File: {name}\n+{css}\n*** End Patch"
-                for event in ("PostToolUse", "Stop"):
-                    data = {"hook_event_name": event, "cwd": str(trame), "session_id": state.name}
+                for event, group in zip(("PostToolUse", "Stop"), self.impeccable_groups(hooks)):
+                    data = {"hook_event_name": event, "cwd": str(project), "session_id": state.name}
                     if event == "PostToolUse":
                         data.update(tool_name="apply_patch", tool_input={"command": patch})
-                    result = subprocess.run(hooks[event][0]["hooks"][0]["command"], shell=True,
-                                            env=env, cwd=trame, input=json.dumps(data), text=True,
+                    result = subprocess.run(group["hooks"][0]["command"], shell=True,
+                                            env=env, cwd=project, input=json.dumps(data), text=True,
                                             capture_output=True, check=True, timeout=10)
                     if event == "PostToolUse":
                         self.assertIn("gradient-text", result.stdout)
@@ -655,30 +742,41 @@ class LauncherTests(unittest.TestCase):
     def test_real_cli_supervised_hook_discovery(self):
         if REAL_CODEX is None:
             self.skipTest("pass --codex to exercise an installed CLI")
+        self.configure_hooks("""
+[hooks.example]
+projects = ["~/Projects/Personal/opted-in"]
+command = "echo example"
+[hooks.example.events.SessionStart]
+[hooks.example.events.Stop]
+[hooks.another]
+projects = ["~/Projects/Personal/opted-in"]
+command = "echo another"
+[hooks.another.events.Stop]
+""")
         for cwd in (self.project, self.work):
             self.assertEqual(self.discover_hooks(cwd), [])
-        trame = self.root / "trame"
-        (trame / ".git").mkdir(parents=True)
-        project_hooks = trame / ".codex/hooks.json"
+        enabled = self.root / "opted-in"
+        (enabled / ".git").mkdir(parents=True)
+        project_hooks = enabled / ".codex/hooks.json"
         project_hooks.parent.mkdir()
         project_hooks.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
             {"type": "command", "command": "echo unexpected"}
         ]}]}}))
-        hooks = self.discover_hooks(trame)
+        hooks = self.discover_hooks(enabled)
         manifest = self.state / "dev/hooks.json"
-        self.assertCountEqual([hook["eventName"] for hook in hooks], ["postToolUse", "stop"])
+        self.assertCountEqual([hook["eventName"] for hook in hooks], ["sessionStart", "stop", "stop"])
         with manifest.with_name("config.toml").open("a") as stream:
             for hook in hooks:
                 self.assertEqual(hook["sourcePath"], str(manifest))
                 self.assertEqual(hook["trustStatus"], "untrusted")
                 stream.write(f'\n[hooks.state."{hook["key"]}"]\ntrusted_hash = "{hook["currentHash"]}"\n')
-        self.assertEqual([h["trustStatus"] for h in self.discover_hooks(trame)], ["trusted"] * 2)
+        self.assertEqual([h["trustStatus"] for h in self.discover_hooks(enabled)], ["trusted"] * 3)
         self.assertEqual(self.discover_hooks(self.work), [])
         self.assertEqual(self.discover_hooks(project_hooks.parent), [])
         binary = self.bin / "codex"
         binary.unlink()
         binary.symlink_to(REAL_CODEX)
-        for cwd in (trame, self.work):
+        for cwd in (enabled, self.work):
             result = self.launch("codex", "dev", "policy-check", cwd=cwd)
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -686,25 +784,45 @@ class LauncherTests(unittest.TestCase):
         forwarded, _, env = self.codex_launch(["dev"], cwd=cwd)
         options = [item for index, value in enumerate(forwarded) if value == "--config"
                    for item in forwarded[index:index + 2]]
-        command = [REAL_CODEX, "app-server", "--strict-config", *options]
-        with subprocess.Popen(command, cwd=cwd, env=env, text=True, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as server:
-            timer = Timer(15, server.kill)
-            timer.start()
-            try:
-                for message in (
-                    {"id": 0, "method": "initialize", "params": {"clientInfo": {
-                        "name": "dotmaster", "version": "1"}}},
-                    {"method": "initialized", "params": {}},
-                    {"id": 1, "method": "hooks/list", "params": {"cwds": [str(cwd)]}},
-                ):
-                    print(json.dumps(message), file=server.stdin, flush=True)
-                replies = (json.loads(line) for line in server.stdout)
-                result = next(reply["result"] for reply in replies if reply.get("id") == 1)
-            finally:
-                timer.cancel()
-                server.kill()
-        return result["data"][0]["hooks"]
+        policy = runpy.run_path(str(SHIMS / "codex-policy.py"))
+        return policy["discover_hooks"](REAL_CODEX, options, env, cwd)
+
+    def test_real_cli_rejects_invalid_hooks_before_replacement(self):
+        if REAL_CODEX is None:
+            self.skipTest("pass --codex to exercise an installed CLI")
+        (self.bin / "codex").unlink()
+        (self.bin / "codex").symlink_to(REAL_CODEX)
+        shutil.copy(REPO / "Makefile", self.home)
+        manifest = self.home / "home/.codex/hooks.json"
+        config = self.home / "home/.local/shims/codex-hooks.toml"
+        manifest.parent.mkdir(parents=True)
+        config.parent.mkdir(parents=True)
+        shutil.copy(SHIMS / "codex-policy.py", config.parent)
+        valid = """
+[hooks.example]
+projects = ["~/Projects/Personal/example"]
+command = "echo example"
+[hooks.example.events.SessionStart]
+"""
+        config.write_text(valid)
+
+        def generate():
+            return subprocess.run(["make", "codex-hooks"], cwd=self.home,
+                                  env={"HOME": str(self.home), "PATH": os.defpath},
+                                  text=True, capture_output=True, timeout=30)
+
+        result = generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        original = manifest.read_bytes()
+        self.assertIn("SessionStart", json.loads(original)["hooks"])
+        for event, option in (("UnknownEvent", "timeout = 5"), ("Stop", 'timeout = "oops"'),
+                              ("PostToolUse", 'matcher = "["')):
+            with self.subTest(event=event):
+                config.write_text(valid + f"\n[hooks.example.events.{event}]\n{option}\n")
+                result = generate()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("launcher:", result.stderr)
+                self.assertEqual(manifest.read_bytes(), original)
 
     def test_real_cli_config_resolution(self):
         if REAL_CODEX is None:

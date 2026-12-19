@@ -70,35 +70,108 @@ development, the hook manifest. It takes an exclusive lock in that home. Other l
 run concurrently. Avoid overlapping edits and never save approval rules.
 The launcher accepts the TUI's screen-reader detection marker and tooltip
 counters. Supervised development also accepts per-hook trust and enablement
-for the two reviewed Impeccable commands. Other configuration drift blocks
+for entries in the reviewed manifest. Other configuration drift blocks
 startup until reviewed.
 
-### Impeccable in native and supervised development
+### Project hooks
 
-In supervised mode, only launches from the physical root `~/Projects/Personal/trame`
-enable hooks. Other directories, including subdirectories and separate
-worktrees, keep the default disabled. All supervised sessions use the same
-development home and history. Inspection and unattended homes reject manifests.
-Stow links `home/.codex/hooks.json` into the default native Codex home.
-Native Codex registers these commands across projects. The commands skip Impeccable
-outside the physical Trame root. Native and supervised trust are separate.
+Edit [codex-hooks.toml](../home/.local/shims/codex-hooks.toml) in the development
+checkout. Each integration pairs a command with a list of project roots and
+the Codex events that trigger it. After any change, follow
+[Apply and verify the changes](#apply-and-verify-the-changes).
 
-After deployment, close development sessions. From Trame run `codex dev setup`,
-`codex dev policy-check`, then `codex dev`. Setup copies the Stow-managed
-manifest and resets saved trust. Open `/hooks` and review `PostToolUse` and
-`Stop` against `home/.codex/hooks.json`. Trust each command
-only after review. Repeat the review in plain `codex` if you use it.
-The launcher never grants trust.
+Use exact checkout roots under `~/Projects/Personal` or `~/Projects/Work`.
+Names can contain letters, digits, spaces, dots, underscores and hyphens.
+Launching from a subdirectory does not match the root. List each worktree
+separately. Hooks can run outside the workspace sandbox. Keep credentials
+out of commands.
 
-Codex passes patch events and end-of-turn events automatically. Edits via
-shell commands do not produce patch events. Review rendered screens even
-when the detector is silent. Hooks can run outside the workspace sandbox.
+#### Enable an existing integration for another project
 
-Both modes call the official launcher at
-`~/.agents/skills/impeccable/scripts/impeccable`. On Linux the hook passes
-only HOME and a system PATH to the launcher. Impeccable manages its engine
-and may download a replacement. Review skill updates separately. An update
-can change the executable without changing the command trusted in Codex.
+To use Impeccable in both Trame and a second checkout called `example`,
+replace only the `projects` line under `[hooks.impeccable]`. Keep the existing
+commands and event tables.
+
+```toml
+projects = ["~/Projects/Personal/trame", "~/Projects/Personal/example"]
+```
+
+Both projects now share the same patch and end-of-turn checks.
+
+#### Add a new integration
+
+Append a uniquely named table and at least one event table. This example
+prints a reminder when a new session starts in `example`. It leaves Trame
+unchanged.
+
+```toml
+[hooks.reminder]
+projects = ["~/Projects/Personal/example"]
+command = 'echo "Check the release notes"'
+
+[hooks.reminder.events.SessionStart]
+matcher = "startup"
+timeout = 5
+```
+
+#### Disable an integration for one project
+
+To stop Impeccable in `example` while keeping the reminder, remove that
+path from `[hooks.impeccable]` only. Keep Trame in the list.
+
+```toml
+projects = ["~/Projects/Personal/trame"]
+```
+
+If you remove the last project, delete the integration and its event tables.
+An empty `projects` list is invalid. To disable all integrations, leave
+only `[hooks]` in the file.
+
+#### Apply and verify the changes
+
+From the development checkout, regenerate the manifest and run the
+[launcher checks](verification.md#launcher-and-offline-sandbox).
+
+```bash
+make codex-hooks
+python3 scripts/check-launchers.py --codex "$HOME/.local/bin/codex"
+```
+
+The generator asks the installed Codex CLI at `~/.local/bin/codex` to discover
+the proposed hooks in a disposable home. Discovery warnings, errors and
+missing or unexpected entries stop generation and preserve the previous
+manifest. This check does not execute the configured commands.
+
+Review the generated [hooks.json](../home/.codex/hooks.json)
+alongside the TOML. Each event gets a separate command group for each integration.
+Codex handles event matching and trust. Use [Codex hook events](https://developers.openai.com/codex/hooks/)
+for event names and matchers. The launcher rejects stale manifests in supervised mode.
+
+Stow links the shared manifest into the native home. Supervised sessions
+use a checked copy, enabling hooks only when launched at an opted-in checkout
+root. Both clients can list commands for other projects. Each command checks
+its own working directory before invoking its tool. Inspection and unattended
+homes reject manifests.
+
+After [deployment](verification.md#deployment-and-rollback), close supervised sessions.
+From an opted-in project run
+`codex dev setup`, `codex dev policy-check`, then `codex dev`. Setup resets
+saved hook decisions. Review the commands in `/hooks` before trusting them.
+Repeat the review separately in native Codex if you use it.
+
+### Impeccable
+
+Impeccable can report `wired` wherever it sees the shared manifest, including
+projects outside its allowlist. Check the project list in `codex-hooks.toml`,
+the working directory and the client's `/hooks` trust status before relying
+on automatic checks. A wiring report alone cannot establish that a check ran.
+
+Trame opts into `PostToolUse` for patches and `Stop` for the end of a turn.
+Shell edits do not produce patch events. Review rendered screens even when
+the detector is silent. On Linux the command passes only HOME and a system
+PATH to the official launcher. Impeccable manages its engine and may download
+a replacement. Review skill updates separately because an update can change
+the executable without changing the command trusted in Codex.
 
 ## Enforcement and approvals
 

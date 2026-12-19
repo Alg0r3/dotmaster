@@ -1,0 +1,14 @@
+# Only exact checkout roots opt in. Each integration can subscribe to several events.
+[hooks.impeccable]
+projects = ["~/Projects/Personal/trame"]
+command = '/usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin "$HOME/.agents/skills/impeccable/scripts/impeccable" hook'
+commandWindows = 'if exist "%USERPROFILE%\.agents\skills\impeccable\scripts\impeccable.cmd" "%USERPROFILE%\.agents\skills\impeccable\scripts\impeccable.cmd" hook'
+
+[hooks.impeccable.events.PostToolUse]
+matcher = "Edit|Write|apply_patch"
+timeout = 5
+statusMessage = "Checking UI changes"
+
+[hooks.impeccable.events.Stop]
+timeout = 30
+statusMessage = "Design deep pass"

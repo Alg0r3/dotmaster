@@ -1,5 +1,6 @@
 """Prepare and check Dotmaster's managed Codex homes before launching."""
 
+from contextlib import contextmanager
 from copy import deepcopy
 import fcntl
 import json
@@ -93,12 +94,69 @@ def lock_home(state, exclusive):
     os.set_inheritable(descriptor, True)
 
 
+def hook_config():
+    """Build the shared Codex manifest and the supervised project allowlist."""
+    config = tomllib.loads(Path(__file__).with_name("codex-hooks.toml").read_text())
+    projects = set()
+    hooks = {}
+    if set(config) != {"hooks"} or not isinstance(config["hooks"], dict):
+        raise PolicyError("expected a [hooks] table in codex-hooks.toml")
+    for name, integration in config["hooks"].items():
+        if not isinstance(integration, dict) or integration.keys() - {
+            "projects", "command", "commandWindows", "events"
+        }:
+            raise PolicyError(f"invalid hook definition for {name}")
+        events = integration["events"]
+        if not isinstance(events, dict) or not events:
+            raise PolicyError(f"{name} needs at least one event")
+        paths = integration["projects"]
+        if not isinstance(paths, list) or not paths:
+            raise PolicyError(f"{name} needs an explicit project list")
+        # These paths become literal arguments in shell and cmd.exe commands.
+        for path in paths:
+            if (not re.fullmatch(r"~/Projects/(Personal|Work)/[\w. -]+(?:/[\w. -]+)*", path)
+                    or any(part in (".", "..") for part in path.split("/"))):
+                raise PolicyError(f"invalid project path for {name}")
+            projects.add(path[2:])
+        checks = " || ".join(f'[ "$(pwd -P)" = "$HOME/{path[2:]}" ]' for path in paths)
+        command = integration["command"]
+        if not isinstance(command, str) or not command.strip():
+            raise PolicyError(f"invalid command for {name}")
+        handler = {"type": "command", "command": f"if {checks}; then\n{command}\nfi"}
+        if "commandWindows" in integration:
+            roots = " ".join('"%USERPROFILE%\\' + path[2:].replace("/", "\\") + '"' for path in paths)
+            handler["commandWindows"] = (
+                f'cmd /c for %P in ({roots}) do if /I "%CD%"=="%~P" {integration["commandWindows"]}'
+            )
+        for event, options in events.items():
+            if not isinstance(options, dict):
+                raise PolicyError(f"expected a table for {name}.{event}")
+            options = options.copy()
+            group = {}
+            if "matcher" in options:
+                group["matcher"] = options.pop("matcher")
+            if options.keys() - {"timeout", "statusMessage", "additionalContextLimit", "async"}:
+                raise PolicyError(f"unsupported hook options for {name}.{event}")
+            group["hooks"] = [handler | options]
+            hooks.setdefault(event, []).append(group)
+    return projects, (json.dumps({"hooks": hooks}, indent=2) + "\n").encode()
+
+
+def hook_keys(state, manifest):
+    keys = set()
+    for event, groups in json.loads(manifest)["hooks"].items():
+        event_key = re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
+        for index in range(len(groups)):
+            keys.add(f"{state}/hooks.json:{event_key}:{index}:0")
+    return keys
+
+
 def hook_preferences(hooks, state):
     # Codex stores per-command /hooks decisions alongside inline hook definitions.
     if not isinstance(hooks, dict) or set(hooks) != {"state"}:
         return False
     entries = hooks["state"]
-    allowed = {f"{state}/hooks.json:{event}:0:0" for event in ("post_tool_use", "stop")}
+    allowed = hook_keys(state, (SOURCE / "hooks.json").read_bytes())
     if not isinstance(entries, dict) or not entries.keys() <= allowed:
         return False
     for entry in entries.values():
@@ -143,8 +201,12 @@ def prepare_home(state, refresh, template):
     supervised = state.name == "dev"
     check_policy_files(state, supervised=supervised)
     files = {"config.toml": template.read_bytes(), "AGENTS.md": (SOURCE / "AGENTS.md").read_bytes()}
+    projects = set()
     if supervised:
-        files["hooks.json"] = (SOURCE / "hooks.json").read_bytes()
+        projects, manifest = hook_config()
+        if manifest != (SOURCE / "hooks.json").read_bytes():
+            raise PolicyError("regenerate home/.codex/hooks.json with make codex-hooks")
+        files["hooks.json"] = manifest
     for name, source in files.items():
         target = state / name
         exists = present(target)
@@ -170,6 +232,8 @@ def prepare_home(state, refresh, template):
                 continue
             raise PolicyError(f"{target} differs from Dotmaster; review it and run this mode's setup")
 
+    return projects
+
 
 def github_token(env):
     token = os.environ.get(GITHUB_TOKEN, "").strip()
@@ -186,7 +250,8 @@ def github_token(env):
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def inspect_config(binary, options, env, cwd):
+@contextmanager
+def codex_server(binary, options, env, cwd):
     def timeout(*_args):
         raise TimeoutError("Codex configuration query timed out")
 
@@ -207,7 +272,7 @@ def inspect_config(binary, options, env, cwd):
         raise PolicyError(f"Codex could not answer {method}; check the installed CLI and policy")
 
     command = [binary, "app-server", "--strict-config", *options, "--listen", "stdio://"]
-    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True) as server:
         previous = signal.signal(signal.SIGALRM, timeout)
         signal.alarm(20)
@@ -215,13 +280,41 @@ def inspect_config(binary, options, env, cwd):
             request("initialize", {"clientInfo": {"name": "dotmaster", "version": "1"},
                                    "capabilities": {"experimentalApi": True}}, 0)
             request("initialized", {})
-            resolved = request("config/read", {"cwd": str(cwd), "includeLayers": True}, 1)
-            requirements = request("configRequirements/read", {}, 2)
-            return resolved, requirements
+            yield request
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
             server.kill()
+
+
+def inspect_config(binary, options, env, cwd):
+    with codex_server(binary, options, env, cwd) as request:
+        resolved = request("config/read", {"cwd": str(cwd), "includeLayers": True}, 1)
+        return resolved, request("configRequirements/read", {}, 2)
+
+
+def discover_hooks(binary, options, env, cwd):
+    with codex_server(binary, options, env, cwd) as request:
+        result = request("hooks/list", {"cwds": [str(cwd)]}, 1)
+    entry, = result["data"]
+    problems = entry["errors"] + entry["warnings"]
+    if problems:
+        raise PolicyError("Codex hook discovery failed: " + "; ".join(map(str, problems)))
+    return entry["hooks"]
+
+
+def validate_manifest(binary, manifest):
+    # Ask Codex to parse the candidate without loading personal state or trusting commands.
+    with tempfile.TemporaryDirectory() as directory:
+        state = Path(directory).resolve()
+        (state / "hooks.json").write_bytes(manifest)
+        env = {"HOME": str(state), "CODEX_HOME": str(state), "PATH": os.defpath}
+        hooks = discover_hooks(binary, [], env, state)
+        expected = hook_keys(state, manifest)
+        actual = {hook["key"] for hook in hooks}
+        if actual != expected or len(hooks) != len(expected):
+            raise PolicyError(f"unexpected hook discovery: missing {sorted(expected - actual)}, "
+                              f"extra {sorted(actual - expected)}")
 
 
 def validate_config(resolved, requirements, expected, state, tracked):
@@ -324,7 +417,7 @@ def launch(binary, mode, arguments):
     check_policy_files(SYSTEM_CONFIG)
     refresh = arguments == ["setup"]
     lock_home(state, exclusive=refresh)
-    prepare_home(state, refresh, template)
+    hook_projects = prepare_home(state, refresh, template)
 
     env = {key: value for key, value in os.environ.items()
            if key in CLIENT_ENV or key.startswith("LC_")}
@@ -356,7 +449,7 @@ def launch(binary, mode, arguments):
         "--config", 'approvals_reviewer = "user"',
         "--config", f'default_permissions = "{profile}"',
     ]
-    if mode == "supervised" and cwd == project == home / "Projects/Personal/trame":
+    if mode == "supervised" and cwd == project and cwd in (home / path for path in hook_projects):
         options.extend(["--config", "features.hooks=true"])
         expected["features"]["hooks"] = True
     if mode != "supervised" and live != home / "Projects/Personal/dotmaster":
@@ -401,6 +494,11 @@ def launch(binary, mode, arguments):
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["--render-hooks"]:
+            _, manifest = hook_config()
+            validate_manifest(Path.home() / ".local/bin/codex", manifest)
+            sys.stdout.buffer.write(manifest)
+            sys.exit(0)
         binary_path, selected_mode, *forwarded = sys.argv[1:]
         launch(binary_path, selected_mode, forwarded)
     except (PolicyError, OSError, ValueError, KeyError, TypeError) as error:
