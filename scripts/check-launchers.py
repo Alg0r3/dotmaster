@@ -1,6 +1,7 @@
 """Test launcher policy and argument handling with disposable Codex homes."""
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from unittest.mock import Mock, patch
 REPO = Path(__file__).resolve().parents[1]
 SHIMS = REPO / "home/.local/shims"
 REAL_CODEX = None
+IMPECCABLE = None
 FAKE_BINARY = """#!/usr/bin/env python3
 import json
 import os
@@ -35,6 +37,8 @@ if arguments[:1] == ["app-server"]:
             key, parsed = next(iter(tomllib.loads(value).items()))
             if key == "permissions":
                 config[key]["workspace-safe"]["filesystem"].update(parsed["workspace-safe"]["filesystem"])
+            elif key == "features":
+                config[key].update(parsed)
             else:
                 config[key] = parsed
     layers = [
@@ -341,6 +345,112 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.launch("codex", "dev", "setup").returncode, 0)
         self.codex_launch(["dev", "--unattended"])
 
+    def test_supervised_hook_manifest_and_trust(self):
+        self.codex_launch(["dev"])
+        manifest = self.state / "dev/hooks.json"
+        self.assertEqual(manifest.read_bytes(), (REPO / "home/.codex/hooks.json").read_bytes())
+        hooks = json.loads(manifest.read_text())["hooks"]
+        self.assertEqual(set(hooks), {"PostToolUse", "Stop"})
+        config = manifest.with_name("config.toml")
+        with config.open("a") as stream:
+            stream.write(f'\n[hooks.state."{manifest}:stop:0:0"]\n'
+                         'enabled = false\ntrusted_hash = "sha256:' + "0" * 64 + '"\n')
+        self.codex_launch(["dev"])
+        with config.open("a") as stream:
+            stream.write('\n[[hooks.Stop]]\n')
+        self.assertEqual(self.launch("codex", "dev").returncode, 126)
+        self.assertEqual(self.launch("codex", "dev", "setup").returncode, 0)
+        manifest.write_text("{}")
+        self.assertEqual(self.launch("codex", "dev").returncode, 126)
+        manifest.unlink()
+        manifest.symlink_to(config)
+        self.assertEqual(self.launch("codex", "dev", "setup").returncode, 126)
+
+    def test_hook_runner_rejects_changed_engine_and_skips_other_projects(self):
+        trame = self.root / "trame"
+        (trame / ".git").mkdir(parents=True)
+        self.codex_launch(["dev"], cwd=trame)
+        hooks = json.loads((self.state / "dev/hooks.json").read_text())["hooks"]
+        engine = self.home / ".agents/skills/impeccable/scripts/bin/linux-x64/impeccable"
+        engine.parent.mkdir(parents=True)
+        engine.write_text("#!/bin/sh\nexit 0\n")
+        engine.chmod(0o700)
+        for groups in hooks.values():
+            command = groups[0]["hooks"][0]["command"]
+            for cwd in (self.work, trame):
+                result = subprocess.run(command, cwd=cwd, shell=True, text=True,
+                                        env={"HOME": str(self.home)}, capture_output=True)
+                if cwd == trame:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("engine changed", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_retire_managed_hooks(self):
+        self.codex_launch(["dev"])
+        state = self.state / "dev"
+        manifest = state / "hooks.json"
+        original = (REPO / "home/.codex/hooks.json").read_bytes()
+        history = state / "history.jsonl"
+        history.write_text("synthetic")
+        policy = runpy.run_path(str(SHIMS / "codex-policy.py"))
+        check = policy["check_policy_files"]
+        # The previous launcher checks for overrides before refreshing settings.
+        with self.assertRaisesRegex(policy["PolicyError"], "unexpected override"):
+            check(state)
+        self.assertEqual(manifest.read_bytes(), original)
+        manifest.rename(self.home / "retired-hooks.json")
+        check(state)
+        self.assertEqual(history.read_text(), "synthetic")
+
+    def test_impeccable_integration(self):
+        if IMPECCABLE is None:
+            self.skipTest("pass --impeccable to check the pinned Linux engine")
+        runner = (SHIMS / "codex-impeccable.py").read_text()
+        with IMPECCABLE.open("rb") as binary:
+            digest = hashlib.file_digest(binary, "sha256").hexdigest()
+        self.assertIn(f'expected = "{digest}"', runner)
+        trame = self.root / "trame"
+        (trame / ".git").mkdir(parents=True)
+        self.codex_launch(["dev"], cwd=trame)
+        engine = self.home / ".agents/skills/impeccable/scripts/bin/linux-x64/impeccable"
+        engine.parent.mkdir(parents=True)
+        engine.symlink_to(IMPECCABLE)
+        native = self.home / ".codex"
+        native.mkdir()
+        (native / "hooks.json").symlink_to(REPO / "home/.codex/hooks.json")
+        for state in (native, self.state / "dev"):
+            with self.subTest(state=state.name):
+                env = {"HOME": str(self.home), "CODEX_HOME": str(state), "PATH": os.defpath}
+                for args, expected in ((["hooks", "status"], "wiring .agents: wired"),
+                                       (["context"], "RESOLVED_CONTEXT")):
+                    result = subprocess.run([engine, *args], env=env, cwd=trame, text=True,
+                                            capture_output=True, check=True, timeout=10)
+                    self.assertIn(expected, result.stdout)
+                    self.assertNotIn("MANUAL_DETECTOR_REQUIRED", result.stdout)
+                hooks = json.loads((state / "hooks.json").read_text())["hooks"]
+                css = ".sample {background: linear-gradient(red,blue); background-clip:text; color:transparent;}"
+                name = f"{state.name}.css"
+                (trame / name).write_text(css)
+                patch = f"*** Begin Patch\n*** Add File: {name}\n+{css}\n*** End Patch"
+                for event in ("PostToolUse", "Stop"):
+                    data = {"hook_event_name": event, "cwd": str(trame), "session_id": state.name}
+                    if event == "PostToolUse":
+                        data.update(tool_name="apply_patch", tool_input={"command": patch})
+                    result = subprocess.run(hooks[event][0]["hooks"][0]["command"], shell=True,
+                                            env=env, cwd=trame, input=json.dumps(data), text=True,
+                                            capture_output=True, check=True, timeout=10)
+                    if event == "PostToolUse":
+                        self.assertIn("gradient-text", result.stdout)
+
+    def test_restricted_homes_reject_hooks(self):
+        for args, home in ((["inspect"], "guarded"), (["dev", "--unattended"], "unattended")):
+            self.codex_launch(args)
+            manifest = self.state / home / "hooks.json"
+            self.assertFalse(manifest.exists())
+            manifest.write_text("{}")
+            self.assertEqual(self.launch("codex", *args).returncode, 126)
+
     def test_unexpected_layers_are_rejected(self):
         for name, message in (("system-override", "system configuration"),
                               ("managed-override", "managed requirements"),
@@ -550,6 +660,60 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("SESSION_ID", result.stdout)
 
+    def test_real_cli_supervised_hook_discovery(self):
+        if REAL_CODEX is None:
+            self.skipTest("pass --codex to exercise an installed CLI")
+        for cwd in (self.project, self.work):
+            self.assertEqual(self.discover_hooks(cwd), [])
+        trame = self.root / "trame"
+        (trame / ".git").mkdir(parents=True)
+        project_hooks = trame / ".codex/hooks.json"
+        project_hooks.parent.mkdir()
+        project_hooks.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "echo unexpected"}
+        ]}]}}))
+        hooks = self.discover_hooks(trame)
+        manifest = self.state / "dev/hooks.json"
+        self.assertCountEqual([hook["eventName"] for hook in hooks], ["postToolUse", "stop"])
+        with manifest.with_name("config.toml").open("a") as stream:
+            for hook in hooks:
+                self.assertEqual(hook["sourcePath"], str(manifest))
+                self.assertEqual(hook["trustStatus"], "untrusted")
+                stream.write(f'\n[hooks.state."{hook["key"]}"]\ntrusted_hash = "{hook["currentHash"]}"\n')
+        self.assertEqual([h["trustStatus"] for h in self.discover_hooks(trame)], ["trusted"] * 2)
+        self.assertEqual(self.discover_hooks(self.work), [])
+        self.assertEqual(self.discover_hooks(project_hooks.parent), [])
+        binary = self.bin / "codex"
+        binary.unlink()
+        binary.symlink_to(REAL_CODEX)
+        for cwd in (trame, self.work):
+            result = self.launch("codex", "dev", "policy-check", cwd=cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def discover_hooks(self, cwd):
+        forwarded, _, env = self.codex_launch(["dev"], cwd=cwd)
+        options = [item for index, value in enumerate(forwarded) if value == "--config"
+                   for item in forwarded[index:index + 2]]
+        command = [REAL_CODEX, "app-server", "--strict-config", *options]
+        with subprocess.Popen(command, cwd=cwd, env=env, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as server:
+            timer = Timer(15, server.kill)
+            timer.start()
+            try:
+                for message in (
+                    {"id": 0, "method": "initialize", "params": {"clientInfo": {
+                        "name": "dotmaster", "version": "1"}}},
+                    {"method": "initialized", "params": {}},
+                    {"id": 1, "method": "hooks/list", "params": {"cwds": [str(cwd)]}},
+                ):
+                    print(json.dumps(message), file=server.stdin, flush=True)
+                replies = (json.loads(line) for line in server.stdout)
+                result = next(reply["result"] for reply in replies if reply.get("id") == 1)
+            finally:
+                timer.cancel()
+                server.kill()
+        return result["data"][0]["hooks"]
+
     def test_real_cli_config_resolution(self):
         if REAL_CODEX is None:
             self.skipTest("pass --codex to exercise an installed CLI")
@@ -651,7 +815,10 @@ class LauncherTests(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex", type=Path, help="also check a real Codex binary without signing in")
+    parser.add_argument("--impeccable", type=Path, help="check the installed Linux x64 engine")
     options, remaining = parser.parse_known_args()
+    if options.impeccable is not None:
+        IMPECCABLE = options.impeccable.resolve(strict=True)
     if options.codex is not None:
         REAL_CODEX = options.codex.resolve(strict=True)
     unittest.main(argv=[sys.argv[0], *remaining])

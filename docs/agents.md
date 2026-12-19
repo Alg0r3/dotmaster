@@ -65,11 +65,58 @@ Managed homes are under `~/.local/state/dotmaster/codex`. Inspection reuses
 `unattended`. Existing shared history stays in `dev`. Sign in separately
 where needed, for example with
 `CODEX_HOME="$HOME/.local/state/dotmaster/codex/unattended" "$HOME/.local/bin/codex" login`.
-Keep these homes private. Setup replaces only the configuration and global
-instructions. It takes an exclusive lock in that home. Other launches can
+Keep these homes private. Setup refreshes the configuration, global instructions and, for supervised
+development, the hook manifest. It takes an exclusive lock in that home. Other launches can
 run concurrently. Avoid overlapping edits and never save approval rules.
 The launcher accepts the TUI's screen-reader detection marker and tooltip
-counters. Other configuration drift blocks startup until reviewed.
+counters. Supervised development also accepts per-hook trust and enablement
+for the two reviewed Impeccable commands. Other configuration drift blocks
+startup until reviewed.
+
+### Impeccable in native and supervised development
+
+In supervised mode, only launches from the physical root `~/Projects/Personal/trame`
+enable hooks. Other directories, including subdirectories and separate
+worktrees, keep the default disabled. All supervised sessions use the same
+development home and history. Inspection and unattended homes reject manifests.
+Stow links `home/.codex/hooks.json` into the default native Codex home.
+Native Codex registers these commands across projects. The runner exits
+outside the physical Trame root. Native and supervised trust are separate.
+
+After deployment, close development sessions. From Trame run `codex dev setup`,
+`codex dev policy-check`, then `codex dev`. Setup refreshes the generated
+manifest and resets saved trust. Open `/hooks` and review `PostToolUse` and
+`Stop` against `home/.local/shims/codex-impeccable.py`. Trust each command
+only after review. Repeat the review in plain `codex` if you use it.
+The launcher never grants trust.
+
+Codex passes patch events and end-of-turn events automatically. Edits via
+shell commands do not produce patch events. Review rendered screens even
+when the detector is silent. Hooks can run outside the workspace sandbox.
+
+The commands embed the runner and a Linux x64 engine digest. Impeccable
+0.1.51 checks the edit matcher and both launcher paths when detecting hooks.
+The Linux command takes the launcher path to locate its sibling engine.
+Windows has no reviewed engine and returns an unsupported platform error.
+Both native and supervised commands use the same generator. They use the
+installed Linux engine directly with only HOME and PATH, without downloading a
+replacement. Missing or changed engines stop the check. Review the release
+and verify its checksum independently before updating the pin, deploying,
+refreshing the snapshot and reviewing the new commands. Check trust again
+after setup. The runner depends on the local Python installation and OS.
+
+Regenerate the native manifest from the development checkout after a reviewed
+runner or generator change. The launcher tests compare the two manifests.
+
+```bash
+python3 - <<'PYTHON'
+from pathlib import Path
+import runpy
+
+policy = runpy.run_path("home/.local/shims/codex-policy.py")
+Path("home/.codex/hooks.json").write_bytes(policy["impeccable_manifest"]())
+PYTHON
+```
 
 ## Enforcement and approvals
 
@@ -105,7 +152,7 @@ production access separate. If the CLI offers a persistent rule, decline it.
 
 The launcher marks the checkout untrusted for configuration loading and checks
 the resolved configuration before launch. It rejects active project overrides,
-unexpected system or managed settings, hooks and execution-rule files. The
+unexpected system or managed settings, unrecognised hook definitions and execution-rule files. The
 supported setup is the personal CLI with the reviewed Dotmaster configuration.
 If a signed-in workspace supplies managed requirements, the launcher stops for
 review. It does not override them. This is a startup check. The supported

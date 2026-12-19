@@ -5,6 +5,8 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -62,14 +64,14 @@ def present(path):
     return True
 
 
-def check_policy_files(folder):
+def check_policy_files(folder, *, supervised=False):
     rules = folder / "rules"
     if present(rules):
         if rules.is_symlink() or not rules.is_dir() or any(
             path.suffix == ".rules" for path in rules.iterdir()
         ):
             raise PolicyError(f"unexpected execution rules in {rules}")
-    for name in ("hooks.json", "AGENTS.override.md"):
+    for name in (("AGENTS.override.md",) if supervised else ("hooks.json", "AGENTS.override.md")):
         if present(folder / name):
             raise PolicyError(f"unexpected override in {folder / name}")
 
@@ -92,9 +94,49 @@ def lock_home(state, exclusive):
     os.set_inheritable(descriptor, True)
 
 
-def without_tui_state(config):
+def impeccable_manifest():
+    # Embed the code so a change to the runner or pin requires fresh Codex trust.
+    runner = Path(__file__).with_name("codex-impeccable.py").read_text()
+    command = shlex.join(["/usr/bin/python3", "-I", "-c", runner])
+    # Impeccable 0.1.51 expects its launcher paths and standard edit matcher.
+    # The Linux runner uses the path to locate the engine. Windows has no reviewed pin.
+    command += ' "$HOME/.agents/skills/impeccable/scripts/impeccable" hook'
+    windows = (r'cmd /d /c echo Dotmaster requires Linux x64 and cannot run '
+               r'"%USERPROFILE%\.agents\skills\impeccable\scripts\impeccable.cmd" hook 1>&2 & exit /b 1')
+    handler = {"type": "command", "command": command, "commandWindows": windows}
+    hooks = {
+        "PostToolUse": [{"matcher": "Edit|Write|apply_patch", "hooks": [
+            dict(handler, timeout=5, statusMessage="Checking UI changes")
+        ]}],
+        "Stop": [{"hooks": [dict(handler, timeout=30, statusMessage="Design deep pass")]}],
+    }
+    return json.dumps({"hooks": hooks}, indent=2).encode() + b"\n"
+
+
+def hook_preferences(hooks, state):
+    # Codex stores per-command /hooks decisions alongside inline hook definitions.
+    if not isinstance(hooks, dict) or set(hooks) != {"state"}:
+        return False
+    entries = hooks["state"]
+    allowed = {f"{state}/hooks.json:{event}:0:0" for event in ("post_tool_use", "stop")}
+    if not isinstance(entries, dict) or not entries.keys() <= allowed:
+        return False
+    for entry in entries.values():
+        if not isinstance(entry, dict) or entry.keys() - {"enabled", "trusted_hash"}:
+            return False
+        if not isinstance(entry.get("enabled", True), bool):
+            return False
+        if "trusted_hash" in entry and not re.fullmatch("sha256:[0-9a-f]{64}", str(entry["trusted_hash"])):
+            return False
+    return True
+
+
+def without_tui_state(config, state):
     if not isinstance(config, dict):
         return config
+    if state.name == "dev" and hook_preferences(config.get("hooks"), state):
+        config = dict(config)
+        del config["hooks"]
     tui = config.get("tui", {})
     if not isinstance(tui, dict):
         return config
@@ -118,9 +160,12 @@ def without_tui_state(config):
 
 
 def prepare_home(state, refresh, template):
-    check_policy_files(state)
-    for name in ("config.toml", "AGENTS.md"):
-        source = (template if name == "config.toml" else SOURCE / name).read_bytes()
+    supervised = state.name == "dev"
+    check_policy_files(state, supervised=supervised)
+    files = {"config.toml": template.read_bytes(), "AGENTS.md": (SOURCE / "AGENTS.md").read_bytes()}
+    if supervised:
+        files["hooks.json"] = impeccable_manifest()
+    for name, source in files.items():
         target = state / name
         exists = present(target)
         if exists and not stat.S_ISREG(target.lstat().st_mode):
@@ -139,8 +184,8 @@ def prepare_home(state, refresh, template):
             if saved == source:
                 continue
             if name == "config.toml" and (
-                without_tui_state(tomllib.loads(saved.decode()))
-                == without_tui_state(tomllib.loads(source.decode()))
+                without_tui_state(tomllib.loads(saved.decode()), state)
+                == without_tui_state(tomllib.loads(source.decode()), state)
             ):
                 continue
             raise PolicyError(f"{target} differs from Dotmaster; review it and run this mode's setup")
@@ -215,8 +260,8 @@ def validate_config(resolved, requirements, expected, state, tracked):
     user_layer = active.get("user", {})
     if (user_layer.get("name", {}).get("file") != str(state / "config.toml")
             or user_layer.get("name", {}).get("profile") is not None
-            or without_tui_state(user_layer.get("config", {}))
-            != without_tui_state(tracked)):
+            or without_tui_state(user_layer.get("config", {}), state)
+            != without_tui_state(tracked, state)):
         raise PolicyError("unexpected user configuration layer")
     system_layer = active.get("system")
     if (system_layer is None or system_layer["config"]
@@ -237,8 +282,15 @@ def validate_config(resolved, requirements, expected, state, tracked):
         raise PolicyError("effective feature settings differ from Dotmaster")
     if without_unset(effective.get("mcp_servers") or {}) != expected.get("mcp_servers", {}):
         raise PolicyError("effective MCP servers differ from the requested policy")
-    if any(effective.get(key) for key in ("sandbox_mode", "sandbox_workspace_write", "plugins", "hooks")):
-        raise PolicyError("legacy sandbox settings, plugins or hooks are active")
+    hooks = effective.get("hooks")
+    if hooks:
+        # config/read includes empty lists for events without inline commands.
+        if state.name != "dev" or not hook_preferences(
+            {key: value for key, value in hooks.items() if value != []}, state
+        ):
+            raise PolicyError("unexpected inline hooks or hook preferences")
+    if any(effective.get(key) for key in ("sandbox_mode", "sandbox_workspace_write", "plugins")):
+        raise PolicyError("legacy sandbox settings or plugins are active")
 
 
 def without_unset(value):
@@ -324,6 +376,9 @@ def launch(binary, mode, arguments):
         "--config", 'approvals_reviewer = "user"',
         "--config", f'default_permissions = "{profile}"',
     ]
+    if mode == "supervised" and cwd == project == home / "Projects/Personal/trame":
+        options.extend(["--config", "features.hooks=true"])
+        expected["features"]["hooks"] = True
     if mode != "supervised" and live != home / "Projects/Personal/dotmaster":
         expected["permissions"]["workspace-safe"]["filesystem"][str(live)] = "deny"
         options.extend(["--config", f'permissions.workspace-safe.filesystem = '

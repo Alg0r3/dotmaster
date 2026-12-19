@@ -22,7 +22,19 @@ shell with Bash syntax for the examples below.
 python3 scripts/check-launchers.py --codex "$HOME/.local/bin/codex"
 ```
 
-This checks arguments, mode selection, resume, rule isolation and configuration
+For changes to the Trame integration, add the pinned engine to the checks.
+
+```bash
+python3 scripts/check-launchers.py --codex "$HOME/.local/bin/codex" \
+  --impeccable "$HOME/.agents/skills/impeccable/scripts/bin/linux-x64/impeccable"
+```
+
+The integration test uses disposable homes and synthetic CSS. It checks
+native and supervised discovery, the detector response and stop handling.
+In each deployed client verify both commands in `/hooks` before relying on
+automation. Impeccable's wiring report alone cannot verify Codex trust.
+
+The launcher suite checks arguments, mode selection, resume, rule isolation and configuration
 resolution with the installed CLI. It uses synthetic GitHub credentials,
 mocks the keyring lookup and checks the X11 authority path passed to the client.
 
@@ -327,18 +339,45 @@ daemon, application and host setup. Do not infer success from CLI parsing.
 
 Review the launcher, configuration resolution and runtime results independently
 before deployment. Bring the reviewed changes into the human-maintained Stow
-checkout, run `make doctor` and `make dry-run` there, and verify the target
+checkout. Preserve any pre-existing untracked `home/.codex/hooks.json`
+outside the Stow package before bringing in the reviewed manifest. Check
+that the native link will use the generated, pinned commands. Run
+`make doctor` and `make dry-run` there, and verify the target
 paths before applying the existing `make install` workflow. Close managed sessions,
 then switch to an eligible project directory. Follow the
 [setup and policy checks](agents.md#codex-setup-and-state) for each managed
 home you use. Plain `codex` reads its native configuration directly.
 Repeat the [clipboard checks](#clipboard-checks) on existing tmux servers.
 
-To roll back, restore the previous reviewed version in the human-maintained
-checkout, preview Stow's changes there and reapply that version. Confirm the
-active symlinks with `readlink -f`. The runtime homes can remain as private
-session state. The previous launcher uses its own original configuration and
-rule sources, so verify its effective policy before resuming work.
+### Rolling back to a launcher that rejects hooks
+
+Close all supervised and native sessions first. Before reverting the
+checkout, compare the managed manifest with the reviewed native source.
+The old launcher rejects even an empty manifest during setup. From the
+live checkout use the following checks and keep the backup outside Stow.
+
+```bash
+(
+  set -eu
+  state="$HOME/.local/state/dotmaster/codex/dev"
+  manifest="$state/hooks.json"
+  if test -L "$manifest"; then exit 1; fi
+  if test -f "$manifest"; then
+    cmp home/.codex/hooks.json "$manifest"
+    backup=$(mktemp -d "$state/retired-hooks.XXXXXXXX")
+    mv "$manifest" "$backup/hooks.json"
+  fi
+)
+```
+
+Stop on any error or mismatch and review the file. Preserve history and
+other state. If the previous version lacks the native manifest, unlink only
+`~/.codex/hooks.json` after confirming it points to this checkout's reviewed
+manifest. Restore the previous reviewed version, preview and reapply Stow,
+then confirm targets with `readlink -f`. From an eligible project run
+`codex dev setup` with the previous launcher to clear saved hook decisions,
+then `codex dev policy-check` before resuming. Never restore an unverified
+native manifest from an earlier installation.
 
 ## Public repository hygiene
 
